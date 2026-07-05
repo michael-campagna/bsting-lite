@@ -7,26 +7,76 @@ from a generator with the same conventions or accuracy, so this module
 rebuilds the metric directly from the embedding geometry ``R(x, y, z)``,
 ``Z(x, y, z)``.
 
-Coordinate conventions (matching Zoidberg/BOUT++ FCI grids): ``x`` is a
-radial-like flux label, ``z`` is a binormal/poloidal-like coordinate, both
-spanning a poloidal (R, Z) cross-section at fixed ``y``; ``y`` is the
-field-line-following, toroidal-angle-like coordinate.
+This module's structure is grounded directly in BOUT++'s own
+``Coordinates`` implementation (``src/mesh/coordinates.cxx``) and the FCI
+docs (``manual/sphinx/user_docs/{coordinates,parallel-transforms}.rst``), not
+just Zoidberg's conventions -- see the notes below for what's confirmed from
+that source rather than inferred.
+
+Coordinate conventions: ``x`` is a radial-like flux label, ``z`` is a
+binormal/poloidal-like coordinate, both spanning a poloidal (R, Z)
+cross-section at fixed ``y``; ``y`` is a toroidal-angle-like *lab-frame*
+coordinate -- NOT the field direction. That last point is the whole reason
+FCI exists: unlike BOUT++'s standard field-aligned (Clebsch) coordinates,
+where ``y`` is constructed to run along B and ``B = (1/J) e_y`` exactly, FCI's
+``y`` is a plain coordinate and the field line generally drifts in ``(x, z)``
+as ``y`` advances -- which is exactly why ``xt_prime``/``zt_prime``
+field-line-tracing data and interpolation are needed at all.
 
 Poloidal-plane covariant metric (``g_xx``, ``g_xz``, ``g_zz``) follows
 directly and exactly from finite differences of ``R``, ``Z`` with respect to
 ``x`` and ``z`` at fixed ``y`` -- a standard 2D curvilinear embedding metric,
-independent of any field-line data.
+independent of any field-line data. This block is what ``Delp2`` (the
+perpendicular Laplacian, needed for the vorticity milestone) uses, together
+with the Christoffel-type correction terms ``G1``, ``G3`` computed below.
 
-Parallel metric ``g_yy`` is approximated from the single-hop forward field-line
-trace already stored in the grid file (``forward_R``, ``forward_Z``): the
+``g_yy`` ("parallel" metric) is a fundamentally different kind of quantity,
+confirmed from ``Coordinates::Grad_par``: ``Grad_par(f) = DDY(f) * invSg()``
+where ``invSg = 1/sqrt(g_22)``, and for a mesh with parallel slices ``DDY(f)``
+is built from ``f.yup()``/``f.ydown()`` -- i.e. the field-line-interpolated
+values, not neighbors at fixed ``(x, z)``. So ``sqrt(g_22)`` must be the
+physical arc length traveled *along the traced field line* per unit step of
+the y-index -- a field-line-tracing-derived quantity, not a coordinate
+derivative of ``R, Z`` at fixed ``(x, z)`` (which would describe pure
+toroidal motion, a path the field doesn't follow and Grad_par doesn't use).
+This module approximates it from the single-hop forward field-line trace
+already stored in the grid file (``forward_R``, ``forward_Z``): the
 chord+toroidal-arc length between a point and its traced landing point one
-y-cell forward, divided by the y step. This is a first-order approximation --
-Zoidberg's own metric computation refines this with sub-stepping
-(``refine_parallel_integral``) for better accuracy along the curved field
-line. Cross terms ``g_xy``/``g_yz`` (mixing the poloidal plane with the
-parallel direction, generally nonzero for a non-orthogonal FCI grid) are set
-to zero for now -- a documented approximation to be refined once validation
-(milestone M1) shows whether they matter at the grid resolutions in use.
+y-cell forward, divided by the y step. This is a first-order approximation of
+what Zoidberg computes more accurately via sub-stepped arc-length integration
+(``refine_parallel_integral``) -- fine for now, revisit if milestone M1
+parity checks show it matters at the resolutions in use.
+
+Cross terms ``g_xy``/``g_yz`` are set to exactly zero -- confirmed from
+``coordinates.cxx`` (``g12``/``g23`` default to ``0.0`` when absent from the
+grid file) to be BOUT++'s actual convention for FCI, not a bsting_rf
+simplification: real FCI grid files (checked against
+hermes-3's ``tests/integrated/fci-example-1/grid.fci.nc``) never supply
+``g12``/``g_12``/``g23``/``g_23`` at all.
+
+The full 3x3 covariant-tensor-plus-matrix-inverse structure below is not a
+simplification either -- it's what BOUT++'s own ``calcCovariant``/
+``calcContravariant`` do (a literal dense 3x3 ``invert3x3``, with no FCI
+special-casing). With ``g_xy = g_yz = 0`` it's numerically equivalent to
+inverting the 2x2 poloidal block and reciprocating ``g_yy`` separately, but
+using the same general form BOUT++ uses removes any doubt and costs nothing.
+
+``J`` (Jacobian): BOUT++ computes ``J = 1/sqrt(det(g^ij))`` as a fallback but
+prefers the grid file's own ``J`` when present, logging the discrepancy as a
+diagnostic (``coordinates.cxx``). Given the block-diagonal structure here,
+``J = J_poloidal * sqrt(g_yy)`` where ``J_poloidal = sqrt(g_xx g_zz - g_xz^2)``
+-- this module always self-computes ``J`` this way (per the plan's "don't
+trust the file" stance); ``tests/unit/test_gridfile_real_fixture.py`` cross-
+checks it against a real file's own ``J`` as a diagnostic, matching BOUT++'s
+own practice of comparing rather than blindly substituting.
+
+``Bxy`` (field magnitude) is always read directly from the grid file, never
+derived -- confirmed as BOUT++'s own priority too (``coordinates.cxx`` prefers
+the file's ``Bxy``, only falling back to ``sqrt(g_22)/J`` when it's absent).
+This is a genuine physical field-model quantity, not a coordinate-embedding
+quantity like the metric/Jacobian, so it doesn't fit the "recompute, don't
+trust" treatment the way ``J`` does -- reproducing it independently would mean
+re-implementing Zoidberg's magnetic field evaluation, which is out of scope.
 
 Everything here runs once at grid-load time (plain NumPy), not inside any
 jitted per-step code path.
@@ -87,6 +137,14 @@ class Geometry:
     J: np.ndarray  # Jacobian, sqrt(det(g_{ij}))
     Bxy: np.ndarray  # magnetic field magnitude, read from file (see gridfile.py)
 
+    # Christoffel-type correction terms needed by Delp2 (perpendicular
+    # Laplacian): G1 = (d_x(J g11) + d_y(J g12) + d_z(J g13)) / J, and
+    # similarly for G3, per coordinates.cxx. The d_y(J g12)/d_y(J g23) terms
+    # vanish exactly since g12 = g23 = 0 for FCI, so these reduce to pure
+    # fixed-y (poloidal-plane) derivatives -- no field-line data needed.
+    G1: np.ndarray
+    G3: np.ndarray
+
     dx: np.ndarray
     dy: np.ndarray
     dz: np.ndarray
@@ -122,6 +180,16 @@ def _invert_metric(g_cov: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return g_contra, jacobian
 
 
+def _christoffel_G1_G3(
+    J: np.ndarray, g11: np.ndarray, g13: np.ndarray, g33: np.ndarray, dx: np.ndarray, dz: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """G1, G3 per coordinates.cxx, with the g12/g23 (hence d_y) terms dropped
+    since they're exactly zero for FCI -- see module docstring."""
+    G1 = (_central_diff_x(J * g11, dx) + _central_diff_z(J * g13, dz)) / J
+    G3 = (_central_diff_x(J * g13, dx) + _central_diff_z(J * g33, dz)) / J
+    return G1, G3
+
+
 def build_geometry(grid: RawGrid) -> Geometry:
     g_xx, g_xz, g_zz = _poloidal_covariant_metric(grid)
     g_yy = _parallel_covariant_metric(grid)
@@ -139,6 +207,8 @@ def build_geometry(grid: RawGrid) -> Geometry:
     g_cov[..., 1, 2] = g_cov[..., 2, 1] = g_yz
 
     g_contra, jacobian = _invert_metric(g_cov)
+    g11, g13, g33 = g_contra[..., 0, 0], g_contra[..., 0, 2], g_contra[..., 2, 2]
+    G1, G3 = _christoffel_G1_G3(jacobian, g11, g13, g33, grid.dx, grid.dz)
 
     return Geometry(
         nx=grid.nx,
@@ -152,14 +222,16 @@ def build_geometry(grid: RawGrid) -> Geometry:
         g_12=g_xy,
         g_13=g_xz,
         g_23=g_yz,
-        g11=g_contra[..., 0, 0],
+        g11=g11,
         g22=g_contra[..., 1, 1],
-        g33=g_contra[..., 2, 2],
+        g33=g33,
         g12=g_contra[..., 0, 1],
-        g13=g_contra[..., 0, 2],
+        g13=g13,
         g23=g_contra[..., 1, 2],
         J=jacobian,
         Bxy=grid.Bxy,
+        G1=G1,
+        G3=G3,
         dx=grid.dx,
         dy=grid.dy,
         dz=grid.dz,

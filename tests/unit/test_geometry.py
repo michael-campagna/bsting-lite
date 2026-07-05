@@ -113,3 +113,31 @@ def test_poloidal_metric_matches_analytic_polar_coords():
     # Contravariant metric should invert the covariant one for a diagonal tensor.
     np.testing.assert_allclose(geom.g11[interior, 0, :], 1.0 / g_xx_expected[interior, :], rtol=1e-8)
     np.testing.assert_allclose(geom.g33[interior, 0, :], 1.0 / g_zz_expected[interior, :], rtol=2e-2)
+
+
+def test_christoffel_G1_G3_match_analytic_polar_coords():
+    """G1 = (d_x(J g11) + d_z(J g13))/J, G3 = (d_x(J g13) + d_z(J g33))/J
+    (coordinates.cxx, with the g12/g23 terms dropped since they're zero for
+    FCI). For R = R0 + r*cos(theta), Z = r*sin(theta) with x==r, z==theta
+    (see test above), J = r*R and g13 = 0, so these reduce to:
+        G1 = d_r(r*R) / (r*R) = (R + r*cos(theta)) / (r*R)
+        G3 = d_theta(R/r) / (r*R) * r = -sin(theta) / (r*R)
+    """
+    nx, ny, nz = 24, 6, 32
+    r0, r1, R0 = 0.2, 0.5, 1.5
+    grid = _make_circular_grid(nx, ny, nz, r0, r1, R0)
+    geom = build_geometry(grid)
+
+    x = np.arange(nx)
+    z = np.arange(nz)
+    r = r0 + (r1 - r0) * x / (nx - 1)
+    theta = 2 * np.pi * z / nz
+    r_grid, theta_grid = np.meshgrid(r, theta, indexing="ij")
+    R2d = R0 + r_grid * np.cos(theta_grid)
+
+    G1_expected = (R2d + r_grid * np.cos(theta_grid)) / (r_grid * R2d)
+    G3_expected = -np.sin(theta_grid) / (r_grid * R2d)
+
+    interior = slice(2, -2)
+    np.testing.assert_allclose(geom.G1[interior, 0, :], G1_expected[interior, :], rtol=3e-2)
+    np.testing.assert_allclose(geom.G3[interior, 0, :], G3_expected[interior, :], atol=3e-2)
