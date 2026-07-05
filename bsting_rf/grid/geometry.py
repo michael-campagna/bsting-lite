@@ -180,6 +180,13 @@ class Geometry:
     G1: np.ndarray
     G3: np.ndarray
 
+    # Poloidal-plane-only Jacobian, sqrt(g_11 g_33 - g_13^2) -- confirmed
+    # from hermes-3.cxx (J_perp = sqrt(coord->g_11 * coord->g_33 -
+    # coord->g_13^2)), used by the finite-volume operators
+    # (operators/finite_volume.py) for cell-face areas. J = J_perp *
+    # sqrt(g_22) exactly for this block-diagonal metric.
+    J_perp: np.ndarray
+
     dx: np.ndarray
     dy: np.ndarray
     dz: np.ndarray
@@ -244,6 +251,7 @@ def build_geometry(grid: RawGrid) -> Geometry:
     g_contra, jacobian = _invert_metric(g_cov)
     g11, g13, g33 = g_contra[..., 0, 0], g_contra[..., 0, 2], g_contra[..., 2, 2]
     G1, G3 = _christoffel_G1_G3(jacobian, g11, g13, g33, grid.dx, grid.dz)
+    J_perp = np.sqrt(g_xx * g_zz - g_xz**2)
 
     return Geometry(
         nx=grid.nx,
@@ -267,6 +275,7 @@ def build_geometry(grid: RawGrid) -> Geometry:
         Bxy=grid.Bxy,
         G1=G1,
         G3=G3,
+        J_perp=J_perp,
         dx=grid.dx,
         dy=grid.dy,
         dz=grid.dz,
