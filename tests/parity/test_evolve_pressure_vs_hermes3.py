@@ -74,7 +74,7 @@ def test_evolve_pressure_matches_hermes3_first_rhs_evaluation():
 
     ddt_P_mine = np.asarray(
         evolve_pressure(N, P, V, AA=1.0, geometry=geometry, transform=transform,
-                         fv_geometry=fv_geometry, energy_source=source)
+                         fv_geometry=fv_geometry, source=source)
     )
 
     mxg = raw_grid.mxg

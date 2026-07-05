@@ -91,7 +91,7 @@ def test_evolve_pressure_conduction_matches_hermes3_first_rhs_evaluation():
     V_zero = np.zeros_like(Ne)  # electrons have no evolve_momentum in this config
     ddt_P_mine = np.asarray(
         evolve_pressure(Ne, Pe, V_zero, AA_ELECTRON, geometry, transform, fv_geometry,
-                         kappa_par=kappa_par, energy_source=source)
+                         kappa_par=kappa_par, source=source)
     )
 
     mxg = raw_grid.mxg

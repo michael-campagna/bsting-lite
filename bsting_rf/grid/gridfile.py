@@ -106,3 +106,19 @@ def load_raw_grid(path: str | Path) -> RawGrid:
             ycoords=ycoords,
             Bxy=field("Bxy") if "Bxy" in ds else field("B"),
         )
+
+
+def load_dagp_fv_fields(path: str | Path) -> dict[str, np.ndarray] | None:
+    """The dagp_fv_{XX,XZ,ZX,ZZ,volume} fields Zoidberg's
+    stencil_dagp_fv.py precomputes for ``anomalous_diffusion_3d``'s
+    perpendicular operator (operators/perpendicular.py::div_a_grad_perp_fv)
+    -- an optional cross-check input, not a primitive this project trusts
+    by default (see operators/perpendicular.py::resolve_dagp_fv_factors).
+    Returns None if the grid file doesn't have them.
+    """
+    keys = ("XX", "XZ", "ZX", "ZZ", "volume")
+    with xr.open_dataset(path) as ds:
+        names = {k: f"dagp_fv_{k}" for k in keys}
+        if not all(name in ds for name in names.values()):
+            return None
+        return {k: np.asarray(ds[name].values) for k, name in names.items()}

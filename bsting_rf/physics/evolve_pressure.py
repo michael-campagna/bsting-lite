@@ -12,8 +12,20 @@ set (or the species is uncharged), the ExB block reduces to ``ddt(P) = 0.0``
     ddt(P) = -Div_par_mod(P, V, fastest_wave)
              - (2/3) * Pfloor * Div_par(V)              [p_div_v form]
              + (2/3) * Div_par_K_Grad_par_mod(kappa_par, T)  [if thermal_conduction]
-             + energy_source
+             + source + (2/3) * energy_source
              + N*T - P                                   [floor-consistency]
+
+``source`` and ``energy_source`` are genuinely different physical
+quantities, both real inputs in the C++ (confirmed from source -- easy to
+conflate, and this port did exactly that until a collisions-component
+cross-check caught it): ``source`` is already a pressure-rate (what
+``[Ph+] source = ...``/adaptive/MMS sources are, added to ``ddt(P)``
+directly), while ``energy_source`` is a true energy-rate (what
+``collisions``/``electron_force_balance``/etc. set on
+``species["energy_source"]``) that only enters ``ddt(P)`` after the 2/3
+energy-to-pressure conversion (``P = (2/3) E`` for a monatomic gas) --
+confirmed from evolve_pressure.cxx: ``Sp = final_source; if
+(energy_source set) Sp += (2./3)*energy_source; ddt(P) += Sp;``.
 
 This module uses the ``p_div_v=true`` form deliberately, even though it is
 NOT the C++ default (``p_div_v`` itself defaults false) -- every one of
@@ -55,6 +67,7 @@ def evolve_pressure(
     fv_geometry: FVGeometry,
     kappa_par: jnp.ndarray | None = None,
     wave_speed: jnp.ndarray | None = None,
+    source: jnp.ndarray | float = 0.0,
     energy_source: jnp.ndarray | float = 0.0,
     density_floor: float = 1e-5,
     dissipative: bool = False,
@@ -83,7 +96,7 @@ def evolve_pressure(
         )
         ddt_P += (2.0 / 3.0) * conduction
 
-    ddt_P += energy_source
+    ddt_P += source + (2.0 / 3.0) * energy_source
     ddt_P += Nlim * T - P  # zero here since T := Pfloor/Nlim, kept for exactness
 
     return ddt_P
