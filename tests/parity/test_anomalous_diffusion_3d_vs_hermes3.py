@@ -2,14 +2,13 @@
 its D-driven density_source term, via operators/perpendicular.py::
 div_a_grad_perp_fv) against the real, compiled hermes-3 binary.
 
-Uses hermes-3's own dagp_fv_* grid-file fields directly (with the volume/
-rho_s0**2 fix -- see below) rather than bsting_rf's own metric-derived
-factors or ``resolve_dagp_fv_factors`` (whose cross-check would, correctly,
-raise here: bsting_rf's own fac_XX/fac_ZZ derivation is *known* not to
-agree with Zoidberg's construction on this grid -- see
-dagp_fv_factors_from_geometry's docstring). This test validates the
-*operator* (xflux/zflux/accumulation/upwinding) using known-good inputs,
-independent of that separate, still-open derivation question.
+Uses ``resolve_dagp_fv_factors``, which trusts this grid's own dagp_fv_*
+fields directly (the same way ``Bxy`` is already trusted from the file --
+see dagp_fv_factors_from_geometry's docstring for why bsting_rf doesn't try
+to re-derive these from the metric tensor: Zoidberg's own construction is a
+genuinely different, spline-based algorithm, confirmed on both this grid
+and a real curved stellarator grid not to be a simple normalization
+mismatch).
 
 Two real findings from getting this to pass, both documented in
 operators/perpendicular.py rather than silently fixed:
@@ -41,11 +40,11 @@ from pathlib import Path
 
 import numpy as np
 
-import jax.numpy as jnp
-
 from bsting_rf.config.normalization import Normalization
+from bsting_rf.grid.geometry import build_geometry
 from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
 from bsting_rf.io.hermes3_dump import get_field
+from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
 from bsting_rf.physics.anomalous_diffusion_3d import anomalous_diffusion_3d
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "anomalous_diffusion_3d_ny16"
@@ -62,11 +61,11 @@ def test_anomalous_diffusion_3d_density_source_matches_hermes3():
         pytest.skip(f"validation run not present: {DMP_FILE}")
 
     raw_grid = load_raw_grid(GRID_FILE)
+    geometry = build_geometry(raw_grid, toroidal_y=False)
     grid_dagp_fv = load_dagp_fv_fields(GRID_FILE)
     assert grid_dagp_fv is not None, "expected this grid to carry Zoidberg's dagp_fv_* fields"
 
-    dagp_fv_factors = {k: jnp.asarray(v) for k, v in grid_dagp_fv.items()}
-    dagp_fv_factors["volume"] = dagp_fv_factors["volume"] / NORMALIZATION.rho_s0**2
+    dagp_fv_factors = resolve_dagp_fv_factors(geometry, NORMALIZATION, grid_dagp_fv=grid_dagp_fv)
 
     N = get_field(DMP_FILE, "Nh+", t_index=0)
     D = get_field(DMP_FILE, "anomalous_D_h+", t_index=0)

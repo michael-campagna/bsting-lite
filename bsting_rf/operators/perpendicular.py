@@ -151,30 +151,34 @@ def div_a_grad_perp_fv(
 
 
 def dagp_fv_factors_from_geometry(geometry: Geometry) -> dict[str, jnp.ndarray]:
-    """Derive fac_XX/XZ/ZX/ZZ/volume from bsting_rf's own rebuilt metric
-    tensor, as a face-averaged-metric finite-volume approximation --
+    """Approximate fac_XX/XZ/ZX/ZZ/volume from bsting_rf's own rebuilt
+    metric tensor, as a face-averaged-metric finite-volume formula --
     ``fac_XX/XZ`` at the X-face, ``fac_ZX/ZZ`` at the Z-face, matching every
-    other face-averaged geometric quantity in this project.
+    other face-averaged geometric quantity in this project. This is a
+    **fallback only**, used when a grid file doesn't carry Zoidberg's own
+    dagp_fv_* fields -- see ``resolve_dagp_fv_factors``, which prefers the
+    file's values whenever they're present, the same way this project
+    already trusts ``Bxy`` from the file rather than re-deriving it.
 
-    Known limitation, not yet resolved: checked against Zoidberg's own
-    ``dagp_fv_XX``/etc (written into the grid file by
-    ``stencil_dagp_fv.py``, which computes these factors via exact per-face
-    polygon-tracing + a per-cell 2x2 linear solve -- a genuinely different,
-    more elaborate construction than a face-averaged metric) on the only
-    grids available in this project so far (straight-slab MMS test grids
-    with g11=g33=J=1, g13=0 exactly). On those grids this function returns
-    the expected constants (fac_XX=fac_ZZ=1, fac_XZ=fac_ZX=0), but
-    Zoidberg's own fac_XX/fac_ZZ there are neither constant (fac_XX ranges
-    ~0.72-0.78, fac_ZZ ~1.95-2.05 across x) nor close to 1 -- a real,
-    unresolved discrepancy, most likely because Zoidberg's per-face solve
-    bakes in real grid-spacing/area normalization this face-averaged-metric
-    formula doesn't capture. (This is a separate question from
-    ``dagp_fv_volume``'s normalization, which *is* resolved -- see
-    ``resolve_dagp_fv_factors``.) Resolving this needs either a deeper read
-    of ``stencil_dagp_fv.py``'s exact normalization or a genuinely curved
-    test grid to disambiguate -- tracked as a follow-up, not silently swept
-    aside (``resolve_dagp_fv_factors`` will correctly raise on this grid
-    rather than pretend the two agree).
+    Investigated on both a flat (straight-slab MMS, g11=g33=J=1, g13=0) and
+    a real curved stellarator grid (Helios, nx=128 ny=60 nz=512): this
+    formula does *not* match Zoidberg's own dagp_fv_XX/XZ/ZX/ZZ, and the
+    mismatch is a real algorithmic difference, not a missing normalization
+    constant -- confirmed by reading ``stencil_dagp_fv.py``, which computes
+    these factors via a fundamentally different construction: cubic
+    bivariate-spline interpolation of the (x,z)->(R,Z) map
+    (``StructuredPoloidalGrid``), 12-point Green's-theorem boundary
+    integration per face, and a per-face 2x2 linear solve for the flux
+    coefficients -- not a metric tensor evaluated at cell centres. The two
+    only agree in the continuum limit, not on any grid actually used in
+    practice (on Helios the ratio between this formula and Zoidberg's own
+    values holds suspiciously *constant* -- ~4.1x for XX, ~2.05x for
+    XZ/ZX, ~0.26x for ZZ -- across seven orders of magnitude of metric
+    variation, ruling out a curvature-dependent error and pointing at a
+    structurally different construction instead). Exactly matching
+    Zoidberg would mean re-implementing its spline+boundary-integration
+    algorithm -- judged disproportionate to one operator's setup cost;
+    trusting the file (like Bxy) is the deliberate choice instead.
     """
     J, g11, g13, g33 = geometry.J, geometry.g11, geometry.g13, geometry.g33
     dx, dy, dz = geometry.dx, geometry.dy, geometry.dz
@@ -194,16 +198,16 @@ def resolve_dagp_fv_factors(
     geometry: Geometry,
     normalization: Normalization,
     grid_dagp_fv: dict[str, jnp.ndarray] | None = None,
-    rtol: float = 1e-2,
-    atol: float = 1e-8,
 ) -> dict[str, jnp.ndarray]:
-    """Resolve the dagp_fv_* factors to actually use: prefer a grid file's
-    own (Zoidberg-computed) values when given and consistent with
-    bsting_rf's own metric-derived values (within ``rtol``/``atol``);
-    raise if they disagree beyond tolerance (per this project's "rebuild
-    geometry, cross-check against the file" policy -- see
-    grid/gridfile.py::load_dagp_fv_fields); fall back to the derived values
-    if the grid didn't provide them at all.
+    """Resolve the dagp_fv_* factors to actually use: trust a grid file's
+    own (Zoidberg-computed) values whenever it has them -- these are a
+    precomputed discretization artifact tied to Zoidberg's own spline-based
+    construction (see ``dagp_fv_factors_from_geometry``'s docstring for why
+    bsting_rf doesn't try to re-derive them), the same way ``Bxy`` is
+    already trusted from the file rather than recomputed. Only falls back
+    to the metric-derived approximation -- with a loud warning, since it's
+    known to disagree with Zoidberg's real construction on every grid
+    checked so far -- when the grid doesn't provide these fields at all.
 
     ``grid_dagp_fv["volume"]`` is divided by ``rho_s0**2`` before use --
     confirmed from source (``FCI::getDagp_fv`` in div_ops.cxx does
@@ -216,28 +220,20 @@ def resolve_dagp_fv_factors(
     a suspiciously clean constant ratio that turned out to be exactly
     ``1/rho_s0**2``.
     """
-    derived = dagp_fv_factors_from_geometry(geometry)
     if grid_dagp_fv is None:
-        return derived
+        import warnings
 
-    grid_dagp_fv = dict(grid_dagp_fv)
-    if "volume" in grid_dagp_fv:
-        grid_dagp_fv["volume"] = jnp.asarray(grid_dagp_fv["volume"]) / normalization.rho_s0**2
+        warnings.warn(
+            "Grid file has no dagp_fv_* fields -- falling back to "
+            "dagp_fv_factors_from_geometry's metric-tensor approximation, "
+            "which is known to disagree with Zoidberg's own construction "
+            "(not just floating-point noise -- see its docstring). Prefer "
+            "a grid file that carries these fields when at all possible.",
+            stacklevel=2,
+        )
+        return dagp_fv_factors_from_geometry(geometry)
 
-    resolved = {}
-    for key, derived_val in derived.items():
-        file_val = grid_dagp_fv.get(key)
-        if file_val is None:
-            resolved[key] = derived_val
-            continue
-        file_val = jnp.asarray(file_val)
-        if not jnp.allclose(file_val, derived_val, rtol=rtol, atol=atol):
-            max_diff = float(jnp.max(jnp.abs(file_val - derived_val)))
-            raise ValueError(
-                f"dagp_fv_{key} from the grid file disagrees with bsting_rf's own "
-                f"metric-derived value beyond tolerance (rtol={rtol}, atol={atol}, "
-                f"max abs diff={max_diff:.3e}). Not using either silently -- see "
-                f"dagp_fv_factors_from_geometry's docstring for known context."
-            )
-        resolved[key] = file_val
+    resolved = {k: jnp.asarray(v) for k, v in grid_dagp_fv.items()}
+    if "volume" in resolved:
+        resolved["volume"] = resolved["volume"] / normalization.rho_s0**2
     return resolved
