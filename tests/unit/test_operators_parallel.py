@@ -8,7 +8,7 @@ level once evolve_density is wired up.
 
 import numpy as np
 
-from bsting_rf.operators.parallel import div_par, grad_par
+from bsting_rf.operators.parallel import div_par, div_par_fvv, grad_par
 
 
 def test_grad_par_matches_hand_computed_central_difference():
@@ -76,3 +76,46 @@ def test_div_par_matches_hand_computed_formula_with_nonuniform_Bxy():
         / (2.0 * dy * np.sqrt(g_22))
     )
     np.testing.assert_allclose(result, expected, rtol=1e-12)
+
+
+def test_div_par_fvv_matches_hand_computed_formula():
+    rng = np.random.default_rng(3)
+    shape = (4, 3, 5)
+    f, f_up, f_down = (rng.uniform(0.5, 2.0, shape) for _ in range(3))
+    v, v_up, v_down = (rng.standard_normal(shape) for _ in range(3))
+    wave_speed = rng.uniform(0.0, 1.0, shape)
+    Bxy, Bxy_up, Bxy_down = (rng.uniform(0.5, 2.0, shape) for _ in range(3))
+    dy = np.full(shape, 0.1)
+    g_22 = rng.uniform(1.0, 5.0, shape)
+
+    result = np.asarray(
+        div_par_fvv(f, f_up, f_down, v, v_up, v_down, wave_speed, Bxy, Bxy_up, Bxy_down, dy, g_22)
+    )
+    amax = np.maximum.reduce([wave_speed, np.abs(v), np.abs(v_up), np.abs(v_down)])
+    expected = (
+        Bxy
+        * (
+            (f_up * v_up * v_up / Bxy_up)
+            - (f_down * v_down * v_down / Bxy_down)
+            + amax * (f + f_up) * (v - v_up) / (Bxy + Bxy_up)
+            + amax * (f + f_down) * (v - v_down) / (Bxy + Bxy_down)
+        )
+        / (2.0 * dy * np.sqrt(g_22))
+    )
+    np.testing.assert_allclose(result, expected, rtol=1e-12)
+
+
+def test_div_par_fvv_zero_when_velocity_uniform_and_no_dissipation():
+    """Constant v (v_up=v_down=v) removes the dissipation penalty terms
+    (v - v_up = 0), reducing to plain Div_par(f*v^2)-like behaviour; for
+    additionally uniform f/Bxy this should vanish (uniform flux)."""
+    shape = (3, 3, 3)
+    f = np.full(shape, 2.0)
+    v = np.full(shape, 1.5)
+    wave_speed = np.zeros(shape)
+    Bxy = np.full(shape, 1.0)
+    dy = np.full(shape, 0.1)
+    g_22 = np.full(shape, 4.0)
+
+    result = np.asarray(div_par_fvv(f, f, f, v, v, v, wave_speed, Bxy, Bxy, Bxy, dy, g_22))
+    np.testing.assert_allclose(result, 0.0, atol=1e-12)

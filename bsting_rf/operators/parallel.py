@@ -29,6 +29,18 @@ Confirmed from source (not re-derived):
   sqrt(g_22)``) via yup/ydown as a whole, not composing separately-
   interpolated pieces -- worth getting right deliberately rather than
   rushing alongside this group's operators.
+- ``FV::Div_par_fvv`` (hermes-3's own ``include/div_ops.hxx``, NOT BOUT-dev's
+  ``fv_ops.hxx``) computes ``Div_par(f v v)`` -- used specifically for the
+  momentum equation's advection term (advecting momentum by velocity,
+  keeping ``f`` and ``v`` un-multiplied before interpolation so they stay
+  consistent with the density/pressure equations' own advection). Unlike
+  ``Div_par_mod`` (operators/finite_volume.py), its FCI branch always
+  includes a fixed numerical-dissipation penalty term (no
+  ``dissipative`` on/off choice) -- the docstring in hermes-3's own source
+  calls it "very dissipative" by design, since a nonlinear v^2 flux needs
+  real stabilization. It also uses the plain metric denominator
+  (``2*dy*sqrt(g_22)``) like ``Div_par``/``Grad_par`` above, not the
+  finite-volume ``cellarea``/``cellvolume`` geometry ``Div_par_mod`` uses.
 """
 
 from __future__ import annotations
@@ -60,5 +72,36 @@ def div_par(
     return (
         Bxy
         * ((f_up * v_up / Bxy_up) - (f_down * v_down / Bxy_down))
+        / (2.0 * dy * jnp.sqrt(g_22))
+    )
+
+
+def div_par_fvv(
+    f: jnp.ndarray,
+    f_up: jnp.ndarray,
+    f_down: jnp.ndarray,
+    v: jnp.ndarray,
+    v_up: jnp.ndarray,
+    v_down: jnp.ndarray,
+    wave_speed: jnp.ndarray,
+    Bxy: jnp.ndarray,
+    Bxy_up: jnp.ndarray,
+    Bxy_down: jnp.ndarray,
+    dy: jnp.ndarray,
+    g_22: jnp.ndarray,
+) -> jnp.ndarray:
+    """Div_par(f v v), ported from hermes-3's include/div_ops.hxx
+    (FCI branch). Used for the momentum equation's advection term
+    (f = density, v = parallel velocity).
+    """
+    amax = jnp.maximum(jnp.maximum(wave_speed, jnp.abs(v)), jnp.maximum(jnp.abs(v_up), jnp.abs(v_down)))
+    return (
+        Bxy
+        * (
+            (f_up * v_up * v_up / Bxy_up)
+            - (f_down * v_down * v_down / Bxy_down)
+            + amax * (f + f_up) * (v - v_up) / (Bxy + Bxy_up)
+            + amax * (f + f_down) * (v - v_down) / (Bxy + Bxy_down)
+        )
         / (2.0 * dy * jnp.sqrt(g_22))
     )

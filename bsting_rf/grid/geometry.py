@@ -59,8 +59,13 @@ already stored in the grid file (``forward_R``, ``forward_Z``): the
 chord+toroidal-arc length between a point and its traced landing point one
 y-cell forward, divided by the y step. This is a first-order approximation of
 what Zoidberg computes more accurately via sub-stepped arc-length integration
-(``refine_parallel_integral``) -- fine for now, revisit if milestone M1
-parity checks show it matters at the resolutions in use.
+(``refine_parallel_integral``) -- fine for now, revisit if parity checks show
+it matters at the resolutions in use. The "toroidal-arc" part of that phrase
+is conditional on ``toroidal_y`` (see ``_parallel_covariant_metric``): real
+stellarator/tokamak grids need an ``(R*dy)^2`` weighting on the y-step (y is
+a genuine toroidal angle), but "straight slab" MMS test grids don't (y is
+already a Cartesian length) -- confirmed as a real, non-cosmetic distinction
+via a parity mismatch against hermes-3, not assumed.
 
 Cross terms ``g_xy``/``g_yz`` are set to exactly zero here -- but, per the
 subtlety above, this is NOT a proven geometric fact (there is no smooth
@@ -220,13 +225,33 @@ def _poloidal_covariant_metric(grid: RawGrid) -> tuple[np.ndarray, np.ndarray, n
     return g_xx, g_xz, g_zz
 
 
-def _parallel_covariant_metric(grid: RawGrid) -> np.ndarray:
-    """g_yy via the single-hop forward field-line trace (see module docstring)."""
+def _parallel_covariant_metric(grid: RawGrid, toroidal_y: bool) -> np.ndarray:
+    """g_yy via the single-hop forward field-line trace (see module docstring).
+
+    ``toroidal_y`` controls whether the y-displacement contributes an
+    ``(R*dy)^2`` term (y is a toroidal angle -- real stellarator/tokamak
+    grids) or plain ``dy^2`` (y is already a Cartesian length -- "straight
+    slab" test grids). This is NOT recoverable from R/Z data alone: it's a
+    property of the grid generator's field model (Zoidberg's own
+    ``get_metric()`` only applies R-weighting "if Rmaj is not None", i.e. if
+    a genuine cylindrical field model was used), invisible in the primitives
+    this module reads. Confirmed as a real, non-cosmetic distinction by
+    debugging a parity mismatch against a real hermes-3 run on
+    ``MMS_straight_slab_*.fci.grid.nc``: that grid's R is a near-constant
+    (1.44-1.56) label with dR=dZ=0 between forward/backward points -- not a
+    genuine major radius -- and hermes-3's own g_22 there is exactly 1 (SI),
+    not R^2. Real stellarator grids (fci-example-1, W7-X) need
+    ``toroidal_y=True`` (the default); straight-slab MMS test grids need
+    ``toroidal_y=False``.
+    """
     dR = grid.forward_R - grid.R
     dZ = grid.forward_Z - grid.Z
-    R_avg = 0.5 * (grid.R + grid.forward_R)
-    dphi = grid.dy  # y is the toroidal-angle-like coordinate; forward is one dy step
-    arc_length_sq = dR**2 + dZ**2 + (R_avg * dphi) ** 2
+    if toroidal_y:
+        R_avg = 0.5 * (grid.R + grid.forward_R)
+        y_term_sq = (R_avg * grid.dy) ** 2
+    else:
+        y_term_sq = grid.dy**2
+    arc_length_sq = dR**2 + dZ**2 + y_term_sq
     return arc_length_sq / grid.dy**2
 
 
@@ -248,9 +273,9 @@ def _christoffel_G1_G3(
     return G1, G3
 
 
-def build_geometry(grid: RawGrid) -> Geometry:
+def build_geometry(grid: RawGrid, toroidal_y: bool = True) -> Geometry:
     g_xx, g_xz, g_zz = _poloidal_covariant_metric(grid)
-    g_yy = _parallel_covariant_metric(grid)
+    g_yy = _parallel_covariant_metric(grid, toroidal_y)
     g_xy = np.zeros_like(g_xx)
     g_yz = np.zeros_like(g_xx)
 

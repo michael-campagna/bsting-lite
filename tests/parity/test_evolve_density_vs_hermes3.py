@@ -37,7 +37,9 @@ def test_evolve_density_matches_hermes3_first_rhs_evaluation():
         pytest.skip(f"validation run not present: {DMP_FILE}")
 
     raw_grid = load_raw_grid(GRID_FILE)
-    geometry = normalize_geometry(build_geometry(raw_grid), NORMALIZATION)
+    # toroidal_y=False: this is a "straight slab" MMS test grid (y is a
+    # Cartesian length, not a toroidal angle) -- see grid/geometry.py.
+    geometry = normalize_geometry(build_geometry(raw_grid, toroidal_y=False), NORMALIZATION)
     transform = build_fci_transform(raw_grid)
     fv_geometry = build_fv_geometry(geometry, transform)
 
