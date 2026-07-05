@@ -4,14 +4,15 @@ Per the plan, bsting_rf does not trust whatever ``g11``/``g_22``/``J``/etc.
 Zoidberg (or an externally-supplied production grid file) happens to write --
 production stellarator grids referenced by hermes-3 aren't guaranteed to come
 from a generator with the same conventions or accuracy, so this module
-rebuilds the metric directly from the embedding geometry ``R(x, y, z)``,
-``Z(x, y, z)``.
+rebuilds the metric directly from the per-plane embedding geometry ``R(x, z)``,
+``Z(x, z)`` at each fixed ``y``, plus the field-line trace connecting planes.
 
 This module's structure is grounded directly in BOUT++'s own
-``Coordinates`` implementation (``src/mesh/coordinates.cxx``) and the FCI
-docs (``manual/sphinx/user_docs/{coordinates,parallel-transforms}.rst``), not
-just Zoidberg's conventions -- see the notes below for what's confirmed from
-that source rather than inferred.
+``Coordinates`` implementation (``src/mesh/coordinates.cxx``,
+``src/mesh/parallel/fci.cxx``), Zoidberg's own metric computation
+(``zoidberg/grid.py``, ``zoidberg/zoidberg.py``), and the FCI docs
+(``manual/sphinx/user_docs/{coordinates,parallel-transforms}.rst``) -- see the
+notes below for what's confirmed from that source rather than inferred.
 
 Coordinate conventions: ``x`` is a radial-like flux label, ``z`` is a
 binormal/poloidal-like coordinate, both spanning a poloidal (R, Z)
@@ -23,12 +24,26 @@ where ``y`` is constructed to run along B and ``B = (1/J) e_y`` exactly, FCI's
 as ``y`` advances -- which is exactly why ``xt_prime``/``zt_prime``
 field-line-tracing data and interpolation are needed at all.
 
+Important subtlety confirmed from ``fci.cxx`` directly: "*the X and Z
+coordinates are defined independently on each poloidal plane*" -- each
+plane's ``(x, z)`` grid comes from its own, separately-solved elliptic grid.
+There is therefore no smooth global chart ``R(x, y, z)`` connecting planes at
+fixed ``(x, z)`` -- ``(x, y, z)`` is not an ordinary Riemannian coordinate
+system with a single well-defined metric tensor across all of ``y``.
+"Poloidal metric" below is a per-plane-only quantity; the actual physical
+connection between planes (how a field line drifts in ``(x, z)`` as ``y``
+advances) is carried entirely by the field-line trace
+(``forward/backward_xt_prime``, ``zt_prime``) and the interpolation it
+drives, never by a metric tensor cross term. This matters for what "``g_xy``,
+``g_yz`` = 0" means below -- see that note.
+
 Poloidal-plane covariant metric (``g_xx``, ``g_xz``, ``g_zz``) follows
 directly and exactly from finite differences of ``R``, ``Z`` with respect to
 ``x`` and ``z`` at fixed ``y`` -- a standard 2D curvilinear embedding metric,
-independent of any field-line data. This block is what ``Delp2`` (the
-perpendicular Laplacian, needed for the vorticity milestone) uses, together
-with the Christoffel-type correction terms ``G1``, ``G3`` computed below.
+well-defined *within* one independently-built plane, independent of any
+field-line data. This block is what ``Delp2`` (the perpendicular Laplacian,
+needed for the vorticity milestone) uses, together with the Christoffel-type
+correction terms ``G1``, ``G3`` computed below.
 
 ``g_yy`` ("parallel" metric) is a fundamentally different kind of quantity,
 confirmed from ``Coordinates::Grad_par``: ``Grad_par(f) = DDY(f) * invSg()``
@@ -47,12 +62,32 @@ what Zoidberg computes more accurately via sub-stepped arc-length integration
 (``refine_parallel_integral``) -- fine for now, revisit if milestone M1
 parity checks show it matters at the resolutions in use.
 
-Cross terms ``g_xy``/``g_yz`` are set to exactly zero -- confirmed from
-``coordinates.cxx`` (``g12``/``g23`` default to ``0.0`` when absent from the
-grid file) to be BOUT++'s actual convention for FCI, not a bsting_rf
-simplification: real FCI grid files (checked against
-hermes-3's ``tests/integrated/fci-example-1/grid.fci.nc``) never supply
-``g12``/``g_12``/``g23``/``g_23`` at all.
+Cross terms ``g_xy``/``g_yz`` are set to exactly zero here -- but, per the
+subtlety above, this is NOT a proven geometric fact (there is no smooth
+embedding for a rigorous ``g_xy = e_x . e_y`` to even be evaluated against).
+It's a deliberate representational convention shared by both Zoidberg and
+BOUT++: checked directly in ``zoidberg/grid.py``'s ``Grid.metric()`` and
+``zoidberg/zoidberg.py``'s ``get_metric()``, ``gxy``/``gyz`` are never
+computed at all (not defaulted-to-zero, simply absent from the formula) --
+only ``gxx, gxz, gzz`` (per-plane, from the poloidal grid) and ``gyy``
+(separately, from ``R_major^2 * (|B|/B_y)^2`` when a field model is
+available -- the same "arc length per unit y" idea as the ``g_yy``
+approximation below, computed analytically from the field instead of by
+measuring a traced chord). BOUT++'s side matches: ``coordinates.cxx``
+defaults ``g12``/``g23`` to ``0.0`` only because the grid file never supplies
+them, not because it derived them to be zero. Real FCI grid files (checked
+against hermes-3's ``tests/integrated/fci-example-1/grid.fci.nc``) never
+supply ``g12``/``g_12``/``g23``/``g_23`` at all. The physical non-orthogonality
+this would otherwise represent (the field line really does drift in
+``(x, z)`` as ``y`` advances) isn't lost -- it's fully captured by the
+``xt_prime``/``zt_prime`` maps and interpolation instead. The real
+consequence: an operator that needed a genuine mixed perpendicular/parallel
+term (e.g. a coefficient combining `d/dx` and `d/dy` weighted by ``g_xy``)
+could not be represented by this formalism at all -- not "assumed
+negligible," but structurally absent. None of hermes-3's FCI physics
+components (``Delp2`` for perpendicular, ``Grad_par``/``Div_par`` for
+parallel) need such a term, which is why this omission is inconsequential
+for the physics scope bsting_rf is porting.
 
 The full 3x3 covariant-tensor-plus-matrix-inverse structure below is not a
 simplification either -- it's what BOUT++'s own ``calcCovariant``/
