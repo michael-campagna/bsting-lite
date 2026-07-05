@@ -57,7 +57,20 @@ def _corner_and_fraction(t_prime: np.ndarray, lo: int, hi: int, periodic: bool, 
     return corner, frac, out_of_domain
 
 
-def _build_map(grid: RawGrid, offset: int) -> FCIMap:
+def _build_map(grid: RawGrid, offset: int, y_periodic: bool = True) -> FCIMap:
+    """y_periodic=True (the default) matches Zoidberg's own convention:
+    write_maps always sets ixseps1 = ixseps2 = nx + 1 (see zoidberg.py),
+    i.e. FCI grids are always fully periodic in y by construction -- there
+    is no "open field line hits a y-array edge" case. Confirmed directly
+    against a real hermes-3 run: its has_bndry_yup/has_bndry_ydown
+    diagnostics are False everywhere on a grid whose field lines never
+    leave the domain in x, even at the y=0/y=ny-1 planes. The only actual
+    parallel-boundary condition is the field line leaving the domain in x
+    (a real wall/divertor hit) -- so is_boundary is purely x_out_of_domain
+    when y_periodic. A non-periodic y is kept as an option (not currently
+    exercised by any validated case) in case a future grid genuinely needs
+    it.
+    """
     xt_prime = grid.forward_xt_prime if offset > 0 else grid.backward_xt_prime
     zt_prime = grid.forward_zt_prime if offset > 0 else grid.backward_zt_prime
 
@@ -71,8 +84,12 @@ def _build_map(grid: RawGrid, offset: int) -> FCIMap:
 
     y_idx = np.arange(ny).reshape(1, ny, 1)
     y_shifted = y_idx + offset
-    y_out_of_range = (y_shifted < 0) | (y_shifted >= ny)
-    y_shifted_clipped = np.clip(y_shifted, 0, ny - 1)
+    if y_periodic:
+        y_out_of_range = np.zeros((1, ny, 1), dtype=bool)
+        y_shifted_clipped = ((y_shifted % ny) + ny) % ny
+    else:
+        y_out_of_range = (y_shifted < 0) | (y_shifted >= ny)
+        y_shifted_clipped = np.clip(y_shifted, 0, ny - 1)
     y_shifted_clipped = np.broadcast_to(y_shifted_clipped, (nx, ny, nz))
 
     w_x = np.asarray(hermite_taps(jnp.asarray(t_x)))  # (nx, ny, nz, 4)
@@ -108,8 +125,11 @@ class FCITransform:
     backward: FCIMap
 
 
-def build_fci_transform(grid: RawGrid) -> FCITransform:
-    return FCITransform(forward=_build_map(grid, +1), backward=_build_map(grid, -1))
+def build_fci_transform(grid: RawGrid, y_periodic: bool = True) -> FCITransform:
+    return FCITransform(
+        forward=_build_map(grid, +1, y_periodic=y_periodic),
+        backward=_build_map(grid, -1, y_periodic=y_periodic),
+    )
 
 
 def yup(f: jnp.ndarray, transform: FCITransform) -> jnp.ndarray:

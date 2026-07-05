@@ -115,6 +115,21 @@ re-implementing Zoidberg's magnetic field evaluation, which is out of scope.
 
 Everything here runs once at grid-load time (plain NumPy), not inside any
 jitted per-step code path.
+
+``build_geometry`` returns raw (SI-unit) geometry -- R, Z (and hence the
+metric derived from them) are in meters, straight from the grid file.
+hermes-3 instead works internally in quantities normalized by a reference
+length ``rho_s0`` (and field by ``Bnorm``) -- confirmed exactly from
+hermes-3.cxx's FCI normalization block: covariant metric components divided
+by ``rho_s0^2``, contravariant multiplied by ``rho_s0^2``, ``J`` divided by
+``rho_s0^3``, ``Bxy`` divided by ``Bnorm``. Comparing bsting_rf's raw
+geometry against hermes-3's own (normalized) dumped fields without
+accounting for this looks like a huge discrepancy (a factor of
+``1/rho_s0^2`` for the metric) that has nothing to do with the metric
+*formula* being wrong -- confirmed by matching that exact ratio numerically
+against a real hermes-3 run. ``normalize_geometry`` applies the same
+rescaling so comparisons (and eventually the physics components, which need
+to operate in hermes-3's unit convention) are apples-to-apples.
 """
 
 from __future__ import annotations
@@ -123,6 +138,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from bsting_rf.config.normalization import Normalization
 from bsting_rf.grid.gridfile import RawGrid
 
 
@@ -279,4 +295,36 @@ def build_geometry(grid: RawGrid) -> Geometry:
         dx=grid.dx,
         dy=grid.dy,
         dz=grid.dz,
+    )
+
+
+def normalize_geometry(geometry: Geometry, normalization: Normalization) -> Geometry:
+    """Rescale a raw (SI-unit) Geometry into hermes-3's rho_s0/Bnorm-normalized
+    units -- see module docstring. dx/dy/dz are left untouched (already
+    dimensionless index spacings, per hermes-3.cxx's own comment: "dx,dy and
+    dz are dimensionless, so J has SI units of volume"). G1/G3 are also left
+    unnormalized for now -- not exercised until Delp2/vorticity is ported;
+    their correct scaling will be derived and validated at that point rather
+    than guessed here.
+    """
+    import dataclasses
+
+    rho_s0 = normalization.rho_s0
+    return dataclasses.replace(
+        geometry,
+        g_11=geometry.g_11 / rho_s0**2,
+        g_22=geometry.g_22 / rho_s0**2,
+        g_33=geometry.g_33 / rho_s0**2,
+        g_12=geometry.g_12 / rho_s0**2,
+        g_13=geometry.g_13 / rho_s0**2,
+        g_23=geometry.g_23 / rho_s0**2,
+        g11=geometry.g11 * rho_s0**2,
+        g22=geometry.g22 * rho_s0**2,
+        g33=geometry.g33 * rho_s0**2,
+        g12=geometry.g12 * rho_s0**2,
+        g13=geometry.g13 * rho_s0**2,
+        g23=geometry.g23 * rho_s0**2,
+        J=geometry.J / rho_s0**3,
+        J_perp=geometry.J_perp / rho_s0**2,
+        Bxy=geometry.Bxy / normalization.Bnorm,
     )
