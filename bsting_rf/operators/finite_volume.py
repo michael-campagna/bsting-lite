@@ -49,6 +49,8 @@ class FVGeometry:
     cellarea_ydown: jnp.ndarray
     has_bndry_yup: jnp.ndarray
     has_bndry_ydown: jnp.ndarray
+    g_22_cell_yhigh: jnp.ndarray
+    g_22_cell_ylow: jnp.ndarray
 
 
 def build_fv_geometry(geometry: Geometry, transform: FCITransform) -> FVGeometry:
@@ -66,12 +68,24 @@ def build_fv_geometry(geometry: Geometry, transform: FCITransform) -> FVGeometry
     cellarea_ydown = geometry.J_perp * geometry.dx * geometry.dz * Bxy / by_cell_ylow
     cellvolume = geometry.J * geometry.dx * geometry.dy * geometry.dz
 
+    # Cell-face-averaged g_22, needed by Div_par_K_Grad_par_mod. hermes-3.cxx
+    # tries to load these from the grid file first, falling back to this
+    # average only if absent -- per this project's "rebuild geometry, don't
+    # trust the file" policy (see grid/geometry.py), always recompute.
+    g_22 = geometry.g_22
+    g_22_up = yup(g_22, transform)
+    g_22_down = ydown(g_22, transform)
+    g_22_cell_yhigh = 0.5 * (g_22 + g_22_up)
+    g_22_cell_ylow = 0.5 * (g_22 + g_22_down)
+
     return FVGeometry(
         cellvolume=cellvolume,
         cellarea_yup=cellarea_yup,
         cellarea_ydown=cellarea_ydown,
         has_bndry_yup=transform.forward.is_boundary,
         has_bndry_ydown=transform.backward.is_boundary,
+        g_22_cell_yhigh=g_22_cell_yhigh,
+        g_22_cell_ylow=g_22_cell_ylow,
     )
 
 
@@ -107,6 +121,54 @@ def div_par_mod(
     else:
         flux_up = flux_up_midpoint
         flux_down = flux_down_midpoint
+
+    if not bndry_flux:
+        flux_up = jnp.where(has_bndry_yup, 0.0, flux_up)
+        flux_down = jnp.where(has_bndry_ydown, 0.0, flux_down)
+
+    flow_ylow = jnp.where(
+        has_bndry_yup,
+        flux_up / fv_geometry.cellvolume,
+        jnp.where(has_bndry_ydown, flux_down / fv_geometry.cellvolume, 0.0),
+    )
+
+    result = (flux_up - flux_down) / fv_geometry.cellvolume
+    return result, flow_ylow
+
+
+def div_par_k_grad_par_mod(
+    k: jnp.ndarray,
+    f: jnp.ndarray,
+    dy: jnp.ndarray,
+    transform: FCITransform,
+    fv_geometry: FVGeometry,
+    bndry_flux: bool = True,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Div(k * Grad_par(f)), ported from hermes-3's own
+    ``div_ops.cxx::Div_par_K_Grad_par_mod`` (FCI branch) -- the parallel heat
+    conduction operator used by ``evolve_pressure``'s ``thermal_conduction``
+    term (k = kappa_par, f = temperature). Returns (ddt contribution,
+    flow_ylow diagnostic), matching the C++ (return value, out-param).
+
+    Unlike ``Div_par_mod``, the cell-face gradient here is normalized by the
+    cell-face-averaged ``sqrt(g_22)`` (``fv_geometry.g_22_cell_yhigh/ylow``),
+    not the cell-centre one -- confirmed from source, this is deliberate
+    (the comment there notes only B/dy/g_22 can be safely averaged between
+    y-planes for this operator, since J may not be).
+    """
+    k_up, k_down = yup(k, transform), ydown(k, transform)
+    f_up, f_down = yup(f, transform), ydown(f, transform)
+
+    cellarea_yup = fv_geometry.cellarea_yup
+    cellarea_ydown = fv_geometry.cellarea_ydown
+    has_bndry_yup = fv_geometry.has_bndry_yup
+    has_bndry_ydown = fv_geometry.has_bndry_ydown
+
+    gradient_up = (f_up - f) / (dy * jnp.sqrt(fv_geometry.g_22_cell_yhigh))
+    gradient_down = (f - f_down) / (dy * jnp.sqrt(fv_geometry.g_22_cell_ylow))
+
+    flux_up = 0.5 * (k + k_up) * cellarea_yup * gradient_up
+    flux_down = 0.5 * (k + k_down) * cellarea_ydown * gradient_down
 
     if not bndry_flux:
         flux_up = jnp.where(has_bndry_yup, 0.0, flux_up)

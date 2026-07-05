@@ -1,0 +1,89 @@
+"""Parallel pressure/energy equation, ported from hermes-3's
+evolve_pressure.cxx -- group-2 scope: no ExB/phi terms (needs vorticity, not
+ported yet), no electromagnetic (Apar_flutter) terms, no hyper-diffusion/
+low-density-diffusion/numerical-viscous-heating (all off by default in the
+C++ source too), no adaptive/time-dependent source (energy_source is a plain
+external input, mirroring evolve_momentum's momentum_source).
+
+Confirmed from evolve_pressure.cxx: when ``state["fields"]["phi"]`` isn't
+set (or the species is uncharged), the ExB block reduces to ``ddt(P) = 0.0``
+(the else branch), leaving:
+
+    ddt(P) = -Div_par_mod(P, V, fastest_wave)
+             - (2/3) * Pfloor * Div_par(V)              [p_div_v form]
+             + (2/3) * Div_par_K_Grad_par_mod(kappa_par, T)  [if thermal_conduction]
+             + energy_source
+             + N*T - P                                   [floor-consistency]
+
+This module uses the ``p_div_v=true`` form deliberately, even though it is
+NOT the C++ default (``p_div_v`` itself defaults false) -- every one of
+hermes-3's own FCI integrated tests (1D-pressure-fci, 1D-conduction-fci,
+1D-fluid-fci, ...) explicitly sets ``p_div_v = true``, i.e. it's the form
+the reference implementation's own authors actually validate for FCI. The
+alternative (``v * Grad_par(P)`` form) would have avoided needing
+``operators/parallel.py::div_par_single`` (the single-argument
+``Coordinates::Div_par``), but that operator turned out to have a clean,
+fully-derivable formula (see its docstring), so there was no real
+complexity trade-off to justify diverging from upstream's own validated
+choice.
+
+``kappa_par`` (parallel heat conduction coefficient) is a plain external
+input, not computed from collision physics here -- hermes-3 derives it from
+a collision frequency (``collisions`` component, not yet ported); until
+then, callers either omit it (thermal_conduction=false) or supply a
+precomputed field (e.g. read from a reference run's own diagnostic, for
+validation purposes).
+"""
+
+from __future__ import annotations
+
+import jax.numpy as jnp
+
+from bsting_rf.fci.transform import FCITransform, ydown, yup
+from bsting_rf.grid.geometry import Geometry
+from bsting_rf.operators.finite_volume import FVGeometry, div_par_k_grad_par_mod, div_par_mod
+from bsting_rf.operators.parallel import div_par_single
+
+
+def evolve_pressure(
+    N: jnp.ndarray,
+    P: jnp.ndarray,
+    V: jnp.ndarray,
+    AA: float,
+    geometry: Geometry,
+    transform: FCITransform,
+    fv_geometry: FVGeometry,
+    kappa_par: jnp.ndarray | None = None,
+    wave_speed: jnp.ndarray | None = None,
+    energy_source: jnp.ndarray | float = 0.0,
+    density_floor: float = 1e-5,
+    dissipative: bool = False,
+) -> jnp.ndarray:
+    """ddt(P) for a single species, no ExB/electromagnetic terms."""
+    Nlim = jnp.maximum(N, density_floor)
+    Pfloor = jnp.maximum(P, 0.0)
+    T = Pfloor / Nlim
+
+    if wave_speed is None:
+        wave_speed = jnp.sqrt(T / AA)
+
+    V_up, V_down = yup(V, transform), ydown(V, transform)
+
+    advection, _ = div_par_mod(P, V, wave_speed, transform, fv_geometry, dissipative=dissipative)
+
+    J_up, J_down = yup(geometry.J, transform), ydown(geometry.J, transform)
+    g22_up, g22_down = yup(geometry.g_22, transform), ydown(geometry.g_22, transform)
+    work_done = div_par_single(V_up, V_down, J_up, J_down, g22_up, g22_down, geometry.dy, geometry.J)
+
+    ddt_P = -advection - (2.0 / 3.0) * Pfloor * work_done
+
+    if kappa_par is not None:
+        conduction, _ = div_par_k_grad_par_mod(
+            kappa_par, T, geometry.dy, transform, fv_geometry, bndry_flux=False,
+        )
+        ddt_P += (2.0 / 3.0) * conduction
+
+    ddt_P += energy_source
+    ddt_P += Nlim * T - P  # zero here since T := Pfloor/Nlim, kept for exactness
+
+    return ddt_P

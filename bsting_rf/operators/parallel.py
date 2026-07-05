@@ -21,14 +21,22 @@ Confirmed from source (not re-derived):
   (2 * dy * sqrt(g_22))``. ``Bxy_up``/``Bxy_down`` are ``Bxy`` interpolated
   via the *same* FCI machinery as any other field -- there is no separate
   ``forward_Bxy`` needed from the grid file.
-- The single-argument ``Coordinates::Div_par(f)`` (used inside
-  ``Div_par_K_Grad_par`` for conduction terms) is a genuinely different
-  formula, using ``sqrt(g_22)/J`` internally rather than the file's ``Bxy``
-  -- deferred to when ``evolve_pressure``/conduction is ported (group 2),
-  since it requires interpolating a *composite* field (``f * J /
-  sqrt(g_22)``) via yup/ydown as a whole, not composing separately-
-  interpolated pieces -- worth getting right deliberately rather than
-  rushing alongside this group's operators.
+- The single-argument ``Coordinates::Div_par(f)`` (``coordinates.cxx``, used
+  by ``evolve_pressure``'s ``p_div_v`` "work done" term -- NOT the same
+  formula as the two-argument ``Div_par(f, v)`` above) is
+  ``sqrt(g_22)/J * Grad_par(f * J / sqrt(g_22))``. The naive reading requires
+  interpolating the *composite* field ``f * J / sqrt(g_22)`` via yup/ydown as
+  a whole, but since ``J``/``g_22`` themselves carry their own FCI parallel
+  slices (confirmed: ``hermes-3.cxx``'s normalization block scales
+  ``coord->g_22`` by a constant and notes "Arithmetic operators modify
+  yup/down fields if present" -- i.e. metric fields get FCI-interpolated at
+  mesh-init exactly like physics fields), ``(f * J / sqrt(g_22)).yup() ==
+  f.yup() * J.yup() / sqrt(g_22.yup())``. Substituting into ``Grad_par`` and
+  simplifying (the ``sqrt(g_22)`` and centre-cell ``f`` terms cancel
+  entirely, since ``Grad_par`` only ever uses ``f_up``/``f_down``) gives
+  ``div_par_single`` below, which never needs ``f`` itself -- only its
+  up/down FCI-interpolated values and the correspondingly up/down-
+  interpolated ``J``/``g_22``.
 - ``FV::Div_par_fvv`` (hermes-3's own ``include/div_ops.hxx``, NOT BOUT-dev's
   ``fv_ops.hxx``) computes ``Div_par(f v v)`` -- used specifically for the
   momentum equation's advection term (advecting momentum by velocity,
@@ -74,6 +82,26 @@ def div_par(
         * ((f_up * v_up / Bxy_up) - (f_down * v_down / Bxy_down))
         / (2.0 * dy * jnp.sqrt(g_22))
     )
+
+
+def div_par_single(
+    f_up: jnp.ndarray,
+    f_down: jnp.ndarray,
+    J_up: jnp.ndarray,
+    J_down: jnp.ndarray,
+    g_22_up: jnp.ndarray,
+    g_22_down: jnp.ndarray,
+    dy: jnp.ndarray,
+    J: jnp.ndarray,
+) -> jnp.ndarray:
+    """Coordinates::Div_par(f), the single-argument form -- see module
+    docstring for the derivation. ``J``/``g_22_up``/``g_22_down``/``J_up``/
+    ``J_down`` are the (species-independent) metric fields' own FCI-
+    interpolated yup/ydown values, e.g. ``yup(geometry.J, transform)``.
+    """
+    f_B_up = f_up * J_up / jnp.sqrt(g_22_up)
+    f_B_down = f_down * J_down / jnp.sqrt(g_22_down)
+    return (f_B_up - f_B_down) / (2.0 * dy * J)
 
 
 def div_par_fvv(
