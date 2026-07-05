@@ -1,0 +1,137 @@
+"""Tier-2/3 parity check: bsting_rf's sheath_boundary_parallel against the
+real, compiled hermes-3 binary.
+
+Supersedes the inconclusive first attempt recorded in
+tests/validation_runs/sheath_boundary_parallel_ny32/FINDINGS.md. That
+attempt tried to read the sheath BC's effect directly off dumped Vh+/NVh+
+guard cells and found nothing there -- because SheathBoundaryParallel::
+setBoundary() only ever feeds its result into the *same* rhs() call's
+Div_par_fvv (inside evolve_momentum's `finally()` pass, which runs after
+every component's `transform()` pass, including sheath's), never into a
+persisted Field3D guard cell. Now that evolve_momentum exists
+(physics/evolve_momentum.py), that pipeline can be reproduced directly:
+
+1. Compute the sheath's guard ("_next") values for Ni/Pi/Vi at every
+   boundary point (physics/sheath_boundary_parallel.py::ion_boundary_values),
+   using hermes-3's own dumped Nh+/Th+/Ph+/Vh+/Ne/Te as input.
+2. Feed those in as evolve_momentum's `*_bndry` overrides (the plumbing this
+   validation attempt added -- see evolve_momentum.py's module docstring).
+3. Compare the resulting ddt(NVh+) against hermes-3's own, restricted to
+   boundary points (the interior-point comparison was already validated by
+   test_evolve_momentum_vs_hermes3.py and is included here only as a
+   consistency check that adding the override machinery didn't disturb it).
+
+This run's config (tests/validation_runs/sheath_boundary_parallel_ny32_v2/)
+deliberately excludes collisions/sound_speed/ion_viscosity/quasineutral/
+zero_current (all present in hermes-3's own tests/integrated/
+1D-sheathtest-fci) so that ddt(NVh+) is *purely* evolve_momentum +
+sheath_boundary_parallel, with nothing else to disentangle. Electrons are
+given their own evolve_momentum (not zero_current) purely so hermes-3
+allocates real FCI parallel slices on Ve -- sheath_boundary_parallel.cxx's
+electron block unconditionally calls dirichlet_o2(Ve, ...), which asserts if
+Ve was never communicated (confirmed by hitting exactly this crash with
+zero_current, whose derived velocity field is never explicitly
+communicated); NVe's actual value is irrelevant since the ion Bohm velocity
+formula never reads Ve or phi.
+
+Finding en route to this passing: sheath_boundary_parallel.cxx's main ion
+loop computes Ti's sheath-edge value via `limitFree(Ti)` then
+`interpolate_sheath_o1`, exactly like Ni/Ne/Te -- NOT via
+`extrapolate_sheath_o2` as this port originally (incorrectly) assumed.
+Fixed in `ion_bohm_velocity` (physics/sheath_boundary_parallel.py).
+"""
+
+from pathlib import Path
+
+import numpy as np
+
+from bsting_rf.config.normalization import Normalization
+from bsting_rf.fci.transform import build_fci_transform, ydown, yup
+from bsting_rf.grid.geometry import build_geometry, normalize_geometry
+from bsting_rf.grid.gridfile import load_raw_grid
+from bsting_rf.io.hermes3_dump import get_field
+from bsting_rf.physics.evolve_momentum import evolve_momentum
+from bsting_rf.physics.sheath_boundary_parallel import ion_boundary_values
+
+RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "sheath_boundary_parallel_ny32_v2"
+GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"
+DMP_FILE = RUN_DIR / "data" / "BOUT.dmp.0.nc"
+
+NORMALIZATION = Normalization.from_reference_quantities(Tnorm=5.0, Nnorm=1e18, Bnorm=1.0)
+
+AA = 1.0  # h+ mass number
+Z = 1.0  # h+ charge
+DENSITY_FLOOR = 1e-5
+
+
+def test_sheath_boundary_matches_hermes3_via_evolve_momentum():
+    if not DMP_FILE.exists():
+        import pytest
+
+        pytest.skip(f"validation run not present: {DMP_FILE}")
+
+    raw_grid = load_raw_grid(GRID_FILE)
+    # toroidal_y=False: straight-slab MMS test grid -- see grid/geometry.py.
+    geometry = normalize_geometry(build_geometry(raw_grid, toroidal_y=False), NORMALIZATION)
+    transform = build_fci_transform(raw_grid)
+
+    Nh = get_field(DMP_FILE, "Nh+", t_index=0)
+    Ph = get_field(DMP_FILE, "Ph+", t_index=0)
+    Th = get_field(DMP_FILE, "Th+", t_index=0)
+    NVh = get_field(DMP_FILE, "NVh+", t_index=0)
+    Ne = get_field(DMP_FILE, "Ne", t_index=0)
+    Te = get_field(DMP_FILE, "Te", t_index=0)
+    ddt_NV_hermes3 = get_field(DMP_FILE, "ddt(NVh+)", t_index=0)
+
+    Nlim = np.maximum(Nh, DENSITY_FLOOR)
+    Vh = NVh / (AA * Nlim)
+
+    Nh_up, Nh_down = np.asarray(yup(Nh, transform)), np.asarray(ydown(Nh, transform))
+    Th_up, Th_down = np.asarray(yup(Th, transform)), np.asarray(ydown(Th, transform))
+    Ph_up, Ph_down = np.asarray(yup(Ph, transform)), np.asarray(ydown(Ph, transform))
+    Ne_up, Ne_down = np.asarray(yup(Ne, transform)), np.asarray(ydown(Ne, transform))
+    Te_up, Te_down = np.asarray(yup(Te, transform)), np.asarray(ydown(Te, transform))
+
+    # Forward boundary (dir=+1): "this"=f, "prev"=f_down (the opposite
+    # direction); backward boundary (dir=-1): "prev"=f_up. See
+    # sheath_boundary_parallel.py's module docstring for this convention.
+    Ni_next_fwd, Pi_next_fwd, Vi_next_fwd = ion_boundary_values(
+        +1.0, Nh, Nh_down, Th, Th_down, Ph, Ph_down, Vh, Ne, Ne_down, Te, Te_down, Z, AA,
+    )
+    Ni_next_bwd, Pi_next_bwd, Vi_next_bwd = ion_boundary_values(
+        -1.0, Nh, Nh_up, Th, Th_up, Ph, Ph_up, Vh, Ne, Ne_up, Te, Te_up, Z, AA,
+    )
+
+    ddt_NV_mine = np.asarray(
+        evolve_momentum(
+            Nh, NVh, Ph, AA, geometry, transform,
+            Nlim_up_bndry=Ni_next_fwd, Nlim_down_bndry=Ni_next_bwd,
+            V_up_bndry=Vi_next_fwd, V_down_bndry=Vi_next_bwd,
+            P_up_bndry=Pi_next_fwd, P_down_bndry=Pi_next_bwd,
+        )
+    )
+
+    mxg = raw_grid.mxg
+    interior_x = slice(mxg, raw_grid.nx - mxg)
+    is_boundary = np.asarray(transform.forward.is_boundary) | np.asarray(transform.backward.is_boundary)
+
+    diff = np.abs(ddt_NV_mine - ddt_NV_hermes3)[interior_x]
+    boundary_here = is_boundary[interior_x]
+
+    assert boundary_here.any(), "test grid has no boundary points to check -- picked the wrong grid"
+
+    # Measured achieved precision at boundary points is ~2.7e-8 (worst-case
+    # over ALL interior points, boundary or not -- the geometry-precision
+    # floor already seen in evolve_density/evolve_momentum's own parity
+    # checks). At the specific boundary points, the achieved precision is
+    # actually ~6e-15 (essential machine epsilon) since the sheath algebra
+    # itself introduces no new approximation -- but we assert against the
+    # same 2.7e-8-ish scale as the other parity tests for consistency rather
+    # than something artificially tighter.
+    assert diff[boundary_here].max() < 1e-6, (
+        f"max abs diff at boundary points {diff[boundary_here].max():.3e} (tolerance 1e-6)"
+    )
+    assert diff[~boundary_here].max() < 1e-6, (
+        f"max abs diff at non-boundary points {diff[~boundary_here].max():.3e} (tolerance 1e-6) "
+        "-- adding the *_bndry override machinery should not perturb interior points at all"
+    )

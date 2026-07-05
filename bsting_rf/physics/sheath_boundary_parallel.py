@@ -85,12 +85,13 @@ def ion_bohm_velocity(
     """Ion Bohm sheath velocity, per sheath_boundary_parallel.cxx's ion loop.
 
     `_this`/`_prev`/`_next` follow the module docstring's convention
-    (`_next` is the already-limitFree'd guard value for Ni/Ne/Te; Ti has no
-    `_next` here since its own guard isn't needed for this formula).
+    (`_next` is the already-limitFree'd guard value for Ni/Ne/Te). Ti's own
+    guard (`limit_free(Ti_this, Ti_prev)`) is computed internally rather than
+    taken as an argument, since the caller never needs it for anything else.
     """
     Ni_sh = interpolate_sheath_o1(Ni_this, Ni_next)
     Ne_sh = interpolate_sheath_o1(Ne_this, Ne_next)
-    Ti_sh = jnp.maximum(interpolate_sheath_o1(Ti_this, extrapolate_sheath_o2(Ti_this, Ti_prev)), 1e-5)
+    Ti_sh = jnp.maximum(interpolate_sheath_o1(Ti_this, limit_free(Ti_this, Ti_prev)), 1e-5)
     Te_sh = jnp.maximum(interpolate_sheath_o1(Te_this, Te_next), 1e-5)
 
     s_i = jnp.clip(Ni_sh / jnp.maximum(Ne_sh, 1e-10), 0.0, 1.0)
@@ -103,6 +104,45 @@ def ion_bohm_velocity(
 
     C_i_sq = jnp.clip((adiabatic * Ti_sh + Z * s_i * Te_sh * grad_ne / grad_ni) / A, 0.0, 100.0)
     return dir * jnp.sqrt(C_i_sq)
+
+
+def ion_boundary_values(
+    dir: float,
+    Ni_this: jnp.ndarray,
+    Ni_prev: jnp.ndarray,
+    Ti_this: jnp.ndarray,
+    Ti_prev: jnp.ndarray,
+    Pi_this: jnp.ndarray,
+    Pi_prev: jnp.ndarray,
+    Vi_this: jnp.ndarray,
+    Ne_this: jnp.ndarray,
+    Ne_prev: jnp.ndarray,
+    Te_this: jnp.ndarray,
+    Te_prev: jnp.ndarray,
+    Z: float,
+    A: float,
+    adiabatic: float = 5.0 / 3.0,
+) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+    """The three guard ("_next") values sheath_boundary_parallel.cxx's main
+    ion loop actually writes back into the state (``setBoundary`` on
+    density/pressure/velocity) -- i.e. what ``evolve_momentum``'s
+    Div_par_fvv/Grad_par should use as ``f_up``/``f_down`` at a boundary
+    point instead of the (invalid, field-line-left-the-domain) FCI
+    interpolation. Density/pressure get the plain positivity-preserving
+    ``limitFree`` continuation; velocity gets the actual Bohm-sheath
+    condition via ``dirichlet_o2``. Returns ``(Ni_next, Pi_next, Vi_next)``.
+    """
+    Ni_next = limit_free(Ni_this, Ni_prev)
+    Pi_next = limit_free(Pi_this, Pi_prev)
+    Ne_next = limit_free(Ne_this, Ne_prev)
+    Te_next = limit_free(Te_this, Te_prev)
+
+    V_sheath = ion_bohm_velocity(
+        dir, Ni_this, Ni_prev, Ti_this, Ti_prev,
+        Ne_this, Ne_next, Ni_next, Te_this, Te_next, Z, A, adiabatic,
+    )
+    Vi_next = dirichlet_o2(Vi_this, V_sheath)
+    return Ni_next, Pi_next, Vi_next
 
 
 def electron_velocity(

@@ -15,6 +15,17 @@ set, the entire ExB/parallel-electric-field block reduces to
 recalculated as ``AA * N * V`` using the *unfloored* N -- these only differ
 where N < density_floor, i.e. essentially never in practice, but it's cheap
 to include exactly.
+
+At points where a field line leaves the domain (``transform.forward/
+backward.is_boundary``), the plain FCI-interpolated ``f_up``/``f_down`` are
+not physically meaningful -- in hermes-3, ``sheath_boundary_parallel``
+overwrites exactly these guard/companion values (via ``setBoundary``)
+*before* ``evolve_momentum`` reads them, in the same ``rhs()`` call (see
+``physics/sheath_boundary_parallel.py``'s ``ion_boundary_values``). The
+``*_bndry`` arguments here are that override mechanism: when given, they
+replace the FCI-interpolated value at exactly the boundary-flagged points
+(elsewhere ignored), matching hermes-3's real architecture rather than
+silently using invalid extrapolated data there.
 """
 
 from __future__ import annotations
@@ -36,6 +47,12 @@ def evolve_momentum(
     wave_speed: jnp.ndarray | None = None,
     momentum_source: jnp.ndarray | float = 0.0,
     density_floor: float = 1e-5,
+    Nlim_up_bndry: jnp.ndarray | None = None,
+    Nlim_down_bndry: jnp.ndarray | None = None,
+    V_up_bndry: jnp.ndarray | None = None,
+    V_down_bndry: jnp.ndarray | None = None,
+    P_up_bndry: jnp.ndarray | None = None,
+    P_down_bndry: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """ddt(NV) for a single species, no ExB/electromagnetic terms."""
     Nlim = jnp.maximum(N, density_floor)
@@ -48,6 +65,19 @@ def evolve_momentum(
     Nlim_up, Nlim_down = yup(Nlim, transform), ydown(Nlim, transform)
     V_up, V_down = yup(V, transform), ydown(V, transform)
     P_up, P_down = yup(P, transform), ydown(P, transform)
+
+    if Nlim_up_bndry is not None:
+        Nlim_up = jnp.where(transform.forward.is_boundary, Nlim_up_bndry, Nlim_up)
+    if Nlim_down_bndry is not None:
+        Nlim_down = jnp.where(transform.backward.is_boundary, Nlim_down_bndry, Nlim_down)
+    if V_up_bndry is not None:
+        V_up = jnp.where(transform.forward.is_boundary, V_up_bndry, V_up)
+    if V_down_bndry is not None:
+        V_down = jnp.where(transform.backward.is_boundary, V_down_bndry, V_down)
+    if P_up_bndry is not None:
+        P_up = jnp.where(transform.forward.is_boundary, P_up_bndry, P_up)
+    if P_down_bndry is not None:
+        P_down = jnp.where(transform.backward.is_boundary, P_down_bndry, P_down)
 
     Bxy_up, Bxy_down = yup(geometry.Bxy, transform), ydown(geometry.Bxy, transform)
 
