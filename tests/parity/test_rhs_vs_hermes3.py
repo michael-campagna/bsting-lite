@@ -272,3 +272,40 @@ def test_rhs_matches_hermes3_with_quasineutral_and_zero_current():
 
     mask = _mask(raw_grid, transform)
     _check(dstate, dmp_file, "h+", mask, TOL_NO_SOUND_SPEED)
+
+
+def test_rhs_matches_hermes3_combined_collisions_sheath_and_electron_force_balance():
+    """The real integration test: collisions + sheath_boundary_parallel +
+    electron_force_balance all active *together* in one real hermes-3 run
+    (tests/validation_runs/rhs_combined_ny32/), matching how a genuine
+    production config combines them (e.g. $SCRATCH/bsting_runs/
+    helios_test_4) far more closely than any single-cross-term test above.
+    """
+    raw_grid, geometry, transform, fv_geometry, dmp_file = _load(
+        "rhs_combined_ny32", "MMS_straight_slab_8_32_4_True.fci.grid.nc"
+    )
+    if not dmp_file.exists():
+        import pytest
+
+        pytest.skip(f"validation run not present: {dmp_file}")
+
+    config = RunConfig(
+        grid_file=Path("unused"), normalization=NORMALIZATION, solver=SolverConfig(),
+        species_config=(
+            SpeciesConfig(name="h+", charge=Z_H, AA=AA_H,
+                          evolve_density=True, evolve_momentum=True, evolve_pressure=True),
+            SpeciesConfig(name="e", charge=Z_E, AA=AA_E, is_electron=True,
+                          evolve_density=True, evolve_momentum=True, evolve_pressure=True),
+        ),
+        include_collisions=True,
+        include_sheath_boundary_parallel=True,
+        include_electron_force_balance=True,
+    )
+    rhs = build_rhs(geometry, transform, fv_geometry, config)
+    state = {"species": {"h+": _species_state(dmp_file, "h+"), "e": _species_state(dmp_file, "e")},
+             "fields": {}}
+    dstate = rhs(0.0, state, None)
+
+    mask = _mask(raw_grid, transform)
+    _check(dstate, dmp_file, "h+", mask, TOL_NO_SOUND_SPEED)
+    _check(dstate, dmp_file, "e", mask, TOL_NO_SOUND_SPEED)
