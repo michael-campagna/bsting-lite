@@ -18,6 +18,14 @@ through every component call, except the "tree" here is a plain Python dict
 built once per ``rhs()`` call and never touches the actual integrated
 ``State`` pytree until the very end.
 
+Before either pass: x-direction (radial/plasma-edge) boundary conditions
+are applied to each species' density/momentum/pressure per its
+``SpeciesConfig.{density,momentum,pressure}_bc`` (``_apply_x_boundary_
+conditions``, see ``physics/boundary_x.py``) -- matching where BOUT++'s own
+Solver sets these on its state fields, before the physics model's rhs()
+ever runs. A ``None`` ``*_bc`` leaves that field's x guard cells untouched
+(this project's behaviour before x boundary conditions existed at all).
+
 Pass 1 ("transform"), in this fixed order (matching what
 ``[hermes] components = h+, e, collisions, sheath_boundary_parallel,
 electron_force_balance`` expands to -- see component_scheduler.cxx):
@@ -30,17 +38,50 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
        N/V. (``_resolve_closures``)
     3. anomalous_diffusion_3d: adds density/momentum/energy_source
        contributions per species. (``_apply_anomalous_diffusion``)
-    4. collisions: iterates every electron-ion and ion-ion pair, adding
+    4. diamagnetic_drift (gated by ``config.drift.enable_diamagnetic_drift``):
+       an Arakawa-bracket density/momentum/energy_source correction per
+       charged species, purely algebraic (no cross-species coupling, no
+       yup/ydown) -- see physics/drifts.py. (``_apply_diamagnetic_drift``)
+    4b. vorticity/ExB (gated by ``config.include_vorticity`` or
+        ``config.drift.enable_exb_drift``): if ``include_vorticity``, Phi is
+        solved self-consistently from ``state["fields"]["vorticity"]``
+        (``physics/vorticity.py::solve_phi``) and vorticity's own
+        diamagnetic energy_source correction is applied
+        (``_apply_vorticity_diamagnetic``); otherwise, if
+        ``drift.enable_exb_drift``, Phi is a *prescribed* external input
+        (``state["fields"]["phi"]``). Either way the resulting Phi feeds an
+        Arakawa-bracket advection term (N/NV/P) plus evolve_momentum's
+        parallel electric-field force. (``_apply_exb_drift``)
+    5. collisions: iterates every electron-ion and ion-ion pair, adding
        momentum/energy_source contributions to both species in each pair.
        (``_apply_collisions``)
-    5. sheath_boundary_parallel: computes the boundary-guard overrides
+    5b. thermal_force (gated by ``config.include_thermal_force``):
+        electron-ion (0.71 Z^2 n Grad_par(Te)) and ion-ion (light/heavy
+        pairs only) parallel thermal force momentum_source contributions.
+        (``_apply_thermal_force``)
+    5c. electron_viscosity / ion_viscosity (gated by
+        ``config.include_{electron,ion}_viscosity``, parallel-only scope):
+        Braginskii parallel viscosity momentum_source (and, for ions,
+        energy_source heating) contributions -- both need
+        collision_frequency, so must run after collisions.
+        (``_apply_electron_viscosity``, ``_apply_ion_viscosity``)
+    5d. ionisation / recombination / charge_exchange (gated by
+        ``config.include_{ionisation,recombination,charge_exchange}``):
+        AMJUEL/Amjuel atomic reaction rates for every (neutral, ion)
+        SpeciesConfig pair with matching AA (this project's "same isotope"
+        proxy). (``_apply_ionisation``, ``_apply_recombination``,
+        ``_apply_charge_exchange``)
+    6. sheath_boundary_parallel: computes the boundary-guard overrides
        (Ni_next/Pi_next/Vi_next) evolve_momentum needs at points where a
        field line leaves the domain. (``_apply_sheath_boundary``)
-    6. electron_force_balance: computes Epar from the electron pressure
+    7. electron_force_balance: computes Epar from the electron pressure
        gradient and applies the resulting force to every other charged
        species' momentum_source. (``_apply_electron_force_balance``)
-    7. sound_speed: the collective fastest_wave every evolve_*'s Div_par_fvv/
-       Div_par_mod dissipation term reads. (``_compute_fastest_wave``)
+    8. sound_speed: the shared fastest_wave every evolve_*'s Div_par_fvv/
+       Div_par_mod dissipation term reads, when ``config.include_sound_speed``.
+       Otherwise each species falls back to its own ``sqrt(T/AA)``, exactly
+       replicating evolve_{density,momentum,pressure}.cxx's own per-species
+       fallback -- see ``_finally_pass``. (``_compute_fastest_wave``)
 
 Pass 2 ("finally"), also in species order: evolve_density/momentum/pressure
 compute the actual ddt(N)/ddt(NV)/ddt(P) using everything accumulated in
@@ -76,14 +117,38 @@ from bsting_rf.physics.evolve_pressure import evolve_pressure
 from bsting_rf.physics.anomalous_diffusion_3d import anomalous_diffusion_3d
 from bsting_rf.physics.collisions import (
     collide,
+    electron_electron_collision_frequency,
     electron_ion_collision_frequency,
     electron_ion_momentum_coefficient,
+    electron_neutral_collision_frequency,
     ion_ion_collision_frequency,
+    ion_neutral_collision_frequency,
+    neutral_neutral_collision_frequency,
 )
+from bsting_rf.operators.parallel import grad_par
+from bsting_rf.physics.boundary_x import apply_x_boundary
+from bsting_rf.physics.drifts import diamagnetic_drift_sources, exb_advection_term, exb_parallel_force
 from bsting_rf.physics.quasineutral import quasineutral_density
 from bsting_rf.physics.sheath_boundary_parallel import ion_boundary_values
 from bsting_rf.physics.sound_speed import sound_speed as _sound_speed
 from bsting_rf.physics.state import State
+from bsting_rf.physics.thermal_force import electron_ion_thermal_force, ion_ion_thermal_force
+from bsting_rf.physics.electron_viscosity import electron_viscosity as _electron_viscosity
+from bsting_rf.physics.ion_viscosity import ion_viscosity as _ion_viscosity
+from bsting_rf.physics.amjuel_hyd_ionisation import amjuel_hyd_ionisation
+from bsting_rf.physics.amjuel_hyd_recombination import amjuel_hyd_recombination
+from bsting_rf.physics.hydrogen_charge_exchange import (
+    hydrogen_charge_exchange_same_isotope,
+    hydrogen_charge_exchange_same_isotope_energy,
+)
+from bsting_rf.physics.vorticity import (
+    diamagnetic_energy_source,
+    diamagnetic_vort_source,
+    exb_advection_vort,
+    parallel_current_vort_source,
+    pi_hat,
+    solve_phi,
+)
 from bsting_rf.physics.zero_current import zero_current_velocity
 
 RHS = Callable[[float, State, Any], State]
@@ -114,6 +179,8 @@ def _build_working_species(state: State, config: RunConfig) -> Working:
             "density_source": 0.0,
             "momentum_source": 0.0,
             "energy_source": 0.0,
+            "pressure_source": 0.0,
+            "collision_frequency": 0.0,
         }
     return working
 
@@ -166,18 +233,132 @@ def _apply_anomalous_diffusion(
         w["energy_source"] = w["energy_source"] + es
 
 
+def _apply_diamagnetic_drift(working: Working, config: RunConfig, geometry: Geometry) -> None:
+    """Skips species with zero charge (neutrals) -- matches
+    ``DiamagneticDriftFCI::transform``'s own ``|charge| < 1e-5`` guard.
+    Purely algebraic per species (no cross-species coupling, no yup/ydown),
+    unlike every other cross-term in this module.
+    """
+    for sp in config.species_config:
+        if sp.charge == 0.0:
+            continue
+        w = working[sp.name]
+        ds, ms, es = diamagnetic_drift_sources(w["N"], w["T"], w["P"], w["NV"], sp.charge, geometry)
+        w["density_source"] = w["density_source"] + ds
+        w["momentum_source"] = w["momentum_source"] + ms
+        w["energy_source"] = w["energy_source"] + es
+
+
+def _apply_exb_drift(
+    working: Working, config: RunConfig, geometry: Geometry, transform: FCITransform, phi: jnp.ndarray,
+) -> None:
+    """``phi`` is a prescribed (not self-consistently solved) electrostatic
+    potential -- see physics/drifts.py's module docstring. Skips species
+    with zero charge, matching every evolve_*'s own ``fabs(charge) > 1e-5``/
+    ``Z != 0.0`` guard.
+    """
+    for sp in config.species_config:
+        if sp.charge == 0.0:
+            continue
+        w = working[sp.name]
+        w["density_source"] = w["density_source"] + exb_advection_term(w["N"], phi, geometry)
+        w["momentum_source"] = (
+            w["momentum_source"]
+            + exb_advection_term(w["NV"], phi, geometry)
+            + exb_parallel_force(sp.charge, w["N"], phi, transform, geometry)
+        )
+        w["pressure_source"] = w["pressure_source"] + exb_advection_term(w["P"], phi, geometry)
+
+
+def _apply_vorticity_diamagnetic(
+    working: Working, config: RunConfig, geometry: Geometry, phi: jnp.ndarray,
+) -> jnp.ndarray:
+    """Vorticity's own diamagnetic term (distinct from
+    ``_apply_diamagnetic_drift`` -- see physics/vorticity.py's module
+    docstring): adds each charged species' energy_source correction, and
+    returns the sum of ``DivJdia_species`` (needed for ddt(Vort))."""
+    total_divjdia = 0.0
+    for sp in config.species_config:
+        if sp.charge == 0.0:
+            continue
+        w = working[sp.name]
+        divjdia = diamagnetic_vort_source(w["P"], geometry)
+        w["energy_source"] = w["energy_source"] + diamagnetic_energy_source(
+            w["P"], divjdia, phi, geometry, diamagnetic_polarisation=True,
+        )
+        total_divjdia = total_divjdia + divjdia
+    return total_divjdia
+
+
+def _compute_ddt_vorticity(
+    working: Working,
+    config: RunConfig,
+    geometry: Geometry,
+    transform: FCITransform,
+    phi: jnp.ndarray,
+    Vort: jnp.ndarray,
+    divjdia_total: jnp.ndarray,
+) -> jnp.ndarray:
+    ddt_vort = divjdia_total + exb_advection_vort(Vort, phi, geometry)
+    charges_and_nv_over_aa = [
+        (sp.charge, working[sp.name]["NV"] / sp.AA)
+        for sp in config.species_config
+        if sp.charge != 0.0
+    ]
+    ddt_vort = ddt_vort + parallel_current_vort_source(charges_and_nv_over_aa, geometry, transform)
+    return ddt_vort
+
+
 def _apply_collisions(working: Working, config: RunConfig) -> None:
-    """Electron-ion and ion-ion pairs (i<=j) -- self-collisions (i==j) are
-    skipped since they only ever contribute a collision_frequency, never a
-    momentum/energy exchange (collisions.cxx's own ``if (&species1 !=
-    &species2)`` guard), and collision_frequency isn't consumed by anything
-    in this pipeline yet (see module docstring's thermal_conduction note).
-    electron-neutral/ion-neutral/neutral-neutral are not in scope -- see
-    physics/collisions.py.
+    """Electron-electron/ion-ion/neutral-neutral self-collisions plus every
+    electron-ion, ion-ion, electron-neutral, ion-neutral, and neutral-
+    neutral cross pair. Self-collisions only ever contribute a
+    collision_frequency, never a momentum/energy exchange
+    (collisions.cxx's own ``if (&species1 != &species2)`` guard) -- but
+    that collision_frequency itself IS a real, consumed quantity
+    (``physics/{ion,electron}_viscosity.py``'s ``tau = 1/collision_
+    frequency``, and ``neutral_mixed.py``'s ``Dnn``), so it's accumulated
+    here even though this function has no ddt/momentum_source output for
+    the self-collision case itself.
+
+    Cross-pair collision_frequency accumulation matches collisions.cxx's
+    own asymmetric ``collide()`` exactly: species1 gets ``nu_12`` directly,
+    species2 gets ``nu_12 * (A1/A2) * N1/N2`` (mass/density-weighted, NOT
+    ``nu_12`` itself -- ``m_a n_a nu_ab = m_b n_b nu_ba``) -- this is
+    ``collide()``'s own ``nu2_contribution`` return value, previously
+    discarded here.
+
+    A single ``include_collisions`` flag gates every pair here (rather than
+    hermes-3's own independently-toggled electron_electron/electron_ion/
+    electron_neutral/ion_ion/ion_neutral/neutral_neutral options) --
+    electron_neutral and ion_neutral default *off* and neutral_neutral
+    defaults *on* in the real C++, but since every one of this project's own
+    validation configs sets these explicitly anyway, bundling them behind
+    one flag is a deliberate simplification, not an attempt to replicate
+    hermes-3's exact defaults.
     """
     normalization = config.normalization
     electrons = [sp for sp in config.species_config if sp.is_electron]
     ions = [sp for sp in config.species_config if not sp.is_electron and sp.charge != 0.0]
+    neutrals = [sp for sp in config.species_config if sp.charge == 0.0]
+
+    for e in electrons:
+        we = working[e.name]
+        nu_ee = electron_electron_collision_frequency(we["T"], we["N"], normalization)
+        we["collision_frequency"] = we["collision_frequency"] + nu_ee
+
+    for ion in ions:
+        wi = working[ion.name]
+        nu_ii = ion_ion_collision_frequency(
+            wi["T"], wi["N"], ion.AA, ion.charge, wi["T"], wi["N"], ion.AA, ion.charge,
+            normalization,
+        )
+        wi["collision_frequency"] = wi["collision_frequency"] + nu_ii
+
+    for n in neutrals:
+        wn = working[n.name]
+        nu_nn = neutral_neutral_collision_frequency(wn["T"], n.AA, wn["T"], n.AA, wn["N"], normalization)
+        wn["collision_frequency"] = wn["collision_frequency"] + nu_nn
 
     for e in electrons:
         we = working[e.name]
@@ -187,11 +368,13 @@ def _apply_collisions(working: Working, config: RunConfig) -> None:
                 we["T"], we["N"], wi["T"], wi["N"], ion.charge, ion.AA, normalization,
             )
             mom_coeff = electron_ion_momentum_coefficient(ion.charge)
-            _, mom_e, mom_i, en_e, en_i = collide(
+            nu2, mom_e, mom_i, en_e, en_i = collide(
                 nu_ei, e.AA, ion.AA, we["N"], wi["N"],
                 momentum_coefficient=mom_coeff,
                 V1=we["V"], V2=wi["V"], T1=we["T"], T2=wi["T"],
             )
+            we["collision_frequency"] = we["collision_frequency"] + nu_ei
+            wi["collision_frequency"] = wi["collision_frequency"] + nu2
             we["momentum_source"] = we["momentum_source"] + mom_e
             we["energy_source"] = we["energy_source"] + en_e
             wi["momentum_source"] = wi["momentum_source"] + mom_i
@@ -204,15 +387,229 @@ def _apply_collisions(working: Working, config: RunConfig) -> None:
                 w1["T"], w1["N"], ion1.AA, ion1.charge, w2["T"], w2["N"], ion2.AA, ion2.charge,
                 normalization,
             )
-            _, mom_1, mom_2, en_1, en_2 = collide(
+            nu2, mom_1, mom_2, en_1, en_2 = collide(
                 nu_12, ion1.AA, ion2.AA, w1["N"], w2["N"],
                 momentum_coefficient=1.0,
                 V1=w1["V"], V2=w2["V"], T1=w1["T"], T2=w2["T"],
             )
+            w1["collision_frequency"] = w1["collision_frequency"] + nu_12
+            w2["collision_frequency"] = w2["collision_frequency"] + nu2
             w1["momentum_source"] = w1["momentum_source"] + mom_1
             w1["energy_source"] = w1["energy_source"] + en_1
             w2["momentum_source"] = w2["momentum_source"] + mom_2
             w2["energy_source"] = w2["energy_source"] + en_2
+
+    for e in electrons:
+        we = working[e.name]
+        for n in neutrals:
+            wn = working[n.name]
+            nu_en = electron_neutral_collision_frequency(we["T"], wn["N"], normalization)
+            nu2, mom_e, mom_n, en_e, en_n = collide(
+                nu_en, e.AA, n.AA, we["N"], wn["N"],
+                momentum_coefficient=1.0,
+                V1=we["V"], V2=wn["V"], T1=we["T"], T2=wn["T"],
+            )
+            we["collision_frequency"] = we["collision_frequency"] + nu_en
+            wn["collision_frequency"] = wn["collision_frequency"] + nu2
+            we["momentum_source"] = we["momentum_source"] + mom_e
+            we["energy_source"] = we["energy_source"] + en_e
+            wn["momentum_source"] = wn["momentum_source"] + mom_n
+            wn["energy_source"] = wn["energy_source"] + en_n
+
+    for ion in ions:
+        wi = working[ion.name]
+        for n in neutrals:
+            wn = working[n.name]
+            nu_in = ion_neutral_collision_frequency(
+                wi["T"], ion.AA, wn["T"], n.AA, wn["N"], normalization,
+            )
+            nu2, mom_i, mom_n, en_i, en_n = collide(
+                nu_in, ion.AA, n.AA, wi["N"], wn["N"],
+                momentum_coefficient=1.0,
+                V1=wi["V"], V2=wn["V"], T1=wi["T"], T2=wn["T"],
+            )
+            wi["collision_frequency"] = wi["collision_frequency"] + nu_in
+            wn["collision_frequency"] = wn["collision_frequency"] + nu2
+            wi["momentum_source"] = wi["momentum_source"] + mom_i
+            wi["energy_source"] = wi["energy_source"] + en_i
+            wn["momentum_source"] = wn["momentum_source"] + mom_n
+            wn["energy_source"] = wn["energy_source"] + en_n
+
+    for idx, n1 in enumerate(neutrals):
+        for n2 in neutrals[idx + 1 :]:
+            w1, w2 = working[n1.name], working[n2.name]
+            nu_12 = neutral_neutral_collision_frequency(
+                w1["T"], n1.AA, w2["T"], n2.AA, w2["N"], normalization,
+            )
+            nu2, mom_1, mom_2, en_1, en_2 = collide(
+                nu_12, n1.AA, n2.AA, w1["N"], w2["N"],
+                momentum_coefficient=1.0,
+                V1=w1["V"], V2=w2["V"], T1=w1["T"], T2=w2["T"],
+            )
+            w1["collision_frequency"] = w1["collision_frequency"] + nu_12
+            w2["collision_frequency"] = w2["collision_frequency"] + nu2
+            w1["momentum_source"] = w1["momentum_source"] + mom_1
+            w1["energy_source"] = w1["energy_source"] + en_1
+            w2["momentum_source"] = w2["momentum_source"] + mom_2
+            w2["energy_source"] = w2["energy_source"] + en_2
+
+
+def _apply_thermal_force(
+    working: Working, config: RunConfig, geometry: Geometry, transform: FCITransform
+) -> None:
+    """thermal_force.cxx -- electron-ion (0.71 Z^2 n Grad_par(Te)) and
+    ion-ion (light/heavy pairs only, AA<4 vs AA>10) parallel thermal force.
+    Both toggles bundled behind ``include_thermal_force``, matching the
+    ``include_collisions`` simplification (see its own docstring)."""
+    electron = next((sp for sp in config.species_config if sp.is_electron), None)
+    ions = [sp for sp in config.species_config if not sp.is_electron and sp.charge != 0.0]
+
+    if electron is not None:
+        we = working[electron.name]
+        Te = we["T"]
+        Te_up, Te_down = yup(Te, transform), ydown(Te, transform)
+        grad_Te = grad_par(Te_up, Te_down, geometry.dy, geometry.g_22)
+        for ion in ions:
+            wi = working[ion.name]
+            ion_force = electron_ion_thermal_force(wi["N"], ion.charge, grad_Te)
+            wi["momentum_source"] = wi["momentum_source"] + ion_force
+            we["momentum_source"] = we["momentum_source"] - ion_force
+
+    for idx, sp1 in enumerate(ions):
+        for sp2 in ions[idx + 1 :]:
+            if sp1.AA < 4.0 and sp2.AA > 10.0:
+                light, heavy = sp1, sp2
+            elif sp2.AA < 4.0 and sp1.AA > 10.0:
+                light, heavy = sp2, sp1
+            else:
+                continue  # neither fits the light/heavy pattern -- skip, matching thermal_force.cxx
+
+            wl, wh = working[light.name], working[heavy.name]
+            Ti_up, Ti_down = yup(wl["T"], transform), ydown(wl["T"], transform)
+            grad_Ti = grad_par(Ti_up, Ti_down, geometry.dy, geometry.g_22)
+            heavy_force = ion_ion_thermal_force(wh["N"], light.AA, heavy.AA, heavy.charge, grad_Ti)
+            wh["momentum_source"] = wh["momentum_source"] + heavy_force
+            wl["momentum_source"] = wl["momentum_source"] - heavy_force
+
+
+def _apply_electron_viscosity(
+    working: Working, config: RunConfig, geometry: Geometry, transform: FCITransform, fv_geometry: FVGeometry
+) -> None:
+    """electron_viscosity.cxx, parallel-only scope -- see physics/
+    electron_viscosity.py. Requires collision_frequency (_apply_collisions
+    must run first)."""
+    electron = next((sp for sp in config.species_config if sp.is_electron), None)
+    if electron is None:
+        return
+    we = working[electron.name]
+    viscosity = _electron_viscosity(we["P"], we["V"], we["collision_frequency"], geometry, transform, fv_geometry)
+    we["momentum_source"] = we["momentum_source"] + viscosity
+
+
+def _apply_ion_viscosity(
+    working: Working, config: RunConfig, geometry: Geometry, transform: FCITransform, fv_geometry: FVGeometry
+) -> None:
+    """ion_viscosity.cxx, parallel-only scope -- see physics/ion_viscosity.py.
+    Applies to every charged, non-electron species. Requires
+    collision_frequency (_apply_collisions must run first)."""
+    for sp in config.species_config:
+        if sp.is_electron or sp.charge == 0.0:
+            continue
+        w = working[sp.name]
+        mom, en = _ion_viscosity(
+            w["P"], w["V"], w["collision_frequency"], geometry, transform, fv_geometry,
+            heating=config.ion_viscosity_heating,
+        )
+        w["momentum_source"] = w["momentum_source"] + mom
+        w["energy_source"] = w["energy_source"] + en
+
+
+def _neutral_ion_pairs(config: RunConfig) -> list[tuple]:
+    """Every (neutral, ion) SpeciesConfig pair with matching AA -- this
+    project's proxy for "same isotope" (species aren't labelled with an
+    isotope letter the way hermes-3's ``h``/``d``/``t`` are)."""
+    neutrals = [sp for sp in config.species_config if sp.charge == 0.0]
+    ions = [sp for sp in config.species_config if not sp.is_electron and sp.charge != 0.0]
+    return [(n, i) for n in neutrals for i in ions if i.AA == n.AA]
+
+
+def _apply_ionisation(working: Working, config: RunConfig) -> None:
+    """amjuel_hyd_ionisation.cxx: neutral + e -> ion + 2e, for every
+    (neutral, ion) pair with matching AA. See physics/amjuel_hyd_
+    ionisation.py and physics/amjuel_reaction.py's module docstrings for
+    the four core channels and the electron quasineutrality/kinetic
+    corrections applied here on top of them."""
+    electron = next((sp for sp in config.species_config if sp.is_electron), None)
+    if electron is None:
+        return
+    we = working[electron.name]
+    for n, i in _neutral_ion_pairs(config):
+        wn, wi = working[n.name], working[i.name]
+        S, F, E, R_loss = amjuel_hyd_ionisation(
+            we["N"], we["T"], wn["N"], wn["T"], wn["V"], n.AA, config.normalization,
+        )
+        wn["density_source"] = wn["density_source"] - S
+        wi["density_source"] = wi["density_source"] + S
+        dq = i.charge - n.charge
+        we["density_source"] = we["density_source"] + dq * S
+        we["energy_source"] = we["energy_source"] + 0.5 * electron.AA * dq * S * we["V"] ** 2
+
+        wn["momentum_source"] = wn["momentum_source"] - F
+        wi["momentum_source"] = wi["momentum_source"] + F
+        wi["energy_source"] = wi["energy_source"] + 0.5 * i.AA * S * (wn["V"] - wi["V"]) ** 2
+
+        wn["energy_source"] = wn["energy_source"] - E
+        wi["energy_source"] = wi["energy_source"] + E
+
+        we["energy_source"] = we["energy_source"] - R_loss
+
+
+def _apply_recombination(working: Working, config: RunConfig) -> None:
+    """amjuel_hyd_recombination.cxx: ion + e -> neutral, for every
+    (neutral, ion) pair with matching AA."""
+    electron = next((sp for sp in config.species_config if sp.is_electron), None)
+    if electron is None:
+        return
+    we = working[electron.name]
+    for n, i in _neutral_ion_pairs(config):
+        wn, wi = working[n.name], working[i.name]
+        S, F, E, R_loss = amjuel_hyd_recombination(
+            we["N"], we["T"], wi["N"], wi["T"], wi["V"], i.AA, config.normalization,
+        )
+        wi["density_source"] = wi["density_source"] - S
+        wn["density_source"] = wn["density_source"] + S
+        dq = n.charge - i.charge
+        we["density_source"] = we["density_source"] + dq * S
+        we["energy_source"] = we["energy_source"] + 0.5 * electron.AA * dq * S * we["V"] ** 2
+
+        wi["momentum_source"] = wi["momentum_source"] - F
+        wn["momentum_source"] = wn["momentum_source"] + F
+        wn["energy_source"] = wn["energy_source"] + 0.5 * n.AA * S * (wi["V"] - wn["V"]) ** 2
+
+        wi["energy_source"] = wi["energy_source"] - E
+        wn["energy_source"] = wn["energy_source"] + E
+
+        we["energy_source"] = we["energy_source"] - R_loss
+
+
+def _apply_charge_exchange(working: Working, config: RunConfig) -> None:
+    """hydrogen_charge_exchange.cxx, same-isotope case only (h + h+ ->
+    h+ + h) -- every (neutral, ion) pair with matching AA. No net particle
+    transfer (see physics/hydrogen_charge_exchange.py's module docstring)."""
+    for n, i in _neutral_ion_pairs(config):
+        wn, wi = working[n.name], working[i.name]
+        atom_mom, ion_mom, atom_rate, ion_rate = hydrogen_charge_exchange_same_isotope(
+            wn["N"], wn["T"], wn["V"], n.AA, wi["N"], wi["T"], wi["V"], i.AA, config.normalization,
+        )
+        atom_en, ion_en = hydrogen_charge_exchange_same_isotope_energy(
+            wn["N"], wn["T"], wn["V"], n.AA, wi["N"], wi["T"], wi["V"], i.AA, config.normalization,
+        )
+        wn["momentum_source"] = wn["momentum_source"] + atom_mom
+        wi["momentum_source"] = wi["momentum_source"] + ion_mom
+        wn["energy_source"] = wn["energy_source"] + atom_en
+        wi["energy_source"] = wi["energy_source"] + ion_en
+        wn["collision_frequency"] = wn["collision_frequency"] + atom_rate
+        wi["collision_frequency"] = wi["collision_frequency"] + ion_rate
 
 
 def _apply_sheath_boundary(
@@ -314,30 +711,66 @@ def _finally_pass(
         zero = jnp.zeros_like(N)
         entry = {"density": zero, "momentum": zero, "pressure": zero}
 
+        # hermes-3's evolve_density/evolve_momentum/evolve_pressure all read a
+        # *shared* state["fastest_wave"] when a sound_speed component is
+        # present, but fall back to a *per-species* sqrt(T/AA) (that
+        # species' own temperature/mass) when it isn't -- see
+        # evolve_{density,momentum,pressure}.cxx's identical
+        # `if (state.isSet("fastest_wave")) {...} else { fastest_wave =
+        # sqrt(T / AA); }` pattern. Confirmed empirically: on
+        # evolve_momentum_ny16 (no sound_speed component), using this
+        # fallback instead of wave_speed=0 dropped the max abs diff in
+        # ddt(NVh+) from 5.2e-6 to 4.0e-13.
+        species_wave_speed = fastest_wave if fastest_wave is not None else jnp.sqrt(w["T"] / sp.AA)
+
         if sp.evolve_density:
             entry["density"] = evolve_density(
                 N, V, w["density_source"], transform, fv_geometry,
-                wave_speed=fastest_wave, dissipative=sp.dissipative,
+                wave_speed=species_wave_speed, dissipative=sp.dissipative,
             )
 
         if sp.evolve_momentum:
             ov = overrides.get(sp.name, {})
             entry["momentum"] = evolve_momentum(
                 N, w["NV"], w["P"], sp.AA, geometry, transform,
-                wave_speed=fastest_wave, momentum_source=w["momentum_source"],
+                wave_speed=species_wave_speed, momentum_source=w["momentum_source"],
                 density_floor=sp.density_floor, **ov,
             )
 
         if sp.evolve_pressure:
             entry["pressure"] = evolve_pressure(
                 N, w["P"], V, sp.AA, geometry, transform, fv_geometry,
-                wave_speed=fastest_wave, energy_source=w["energy_source"],
+                wave_speed=species_wave_speed, source=w["pressure_source"], energy_source=w["energy_source"],
                 density_floor=sp.density_floor, dissipative=sp.dissipative,
             )
 
         dstate_species[sp.name] = entry
 
     return {"species": dstate_species, "fields": {}}
+
+
+def _apply_x_boundary_conditions(state: State, config: RunConfig, geometry: Geometry) -> State:
+    """Set each species' density/momentum/pressure x guard cells per its
+    ``SpeciesConfig.{density,momentum,pressure}_bc``, matching where
+    BOUT++'s own Solver applies x boundary conditions -- before the physics
+    model (here, ``_build_working_species``) ever reads them. A species
+    field whose ``*_bc`` is ``None`` is left untouched (this project's
+    behaviour before x boundary conditions existed at all -- see
+    ``physics/boundary_x.py``)."""
+    field_key_and_bc = (("density", "density_bc"), ("momentum", "momentum_bc"), ("pressure", "pressure_bc"))
+    species_state = dict(state["species"])
+    for sp in config.species_config:
+        bcs = {field: getattr(sp, bc_attr) for field, bc_attr in field_key_and_bc}
+        if all(bc is None for bc in bcs.values()):
+            continue
+        entry = dict(species_state[sp.name])
+        for field, bc in bcs.items():
+            if bc is None:
+                continue
+            inner, outer = bc
+            entry[field] = apply_x_boundary(entry[field], geometry.dx, geometry.mxg, inner, outer)
+        species_state[sp.name] = entry
+    return {**state, "species": species_state}
 
 
 def build_rhs(
@@ -352,18 +785,64 @@ def build_rhs(
     ordering this composes."""
 
     def rhs(t: float, state: State, args: Any) -> State:
+        state = _apply_x_boundary_conditions(state, config, geometry)
         working = _build_working_species(state, config)
         _resolve_closures(working, config)
         _apply_anomalous_diffusion(working, config, dagp_fv_factors)
+        if config.drift.enable_diamagnetic_drift:
+            _apply_diamagnetic_drift(working, config, geometry)
+        phi = None
+        Vort = None
+        if config.include_vorticity:
+            Vort = state["fields"]["vorticity"]
+            pih = pi_hat(
+                [
+                    (working[sp.name]["P"], sp.charge, sp.AA)
+                    for sp in config.species_config
+                    if sp.charge != 0.0
+                ],
+                config.vorticity_average_atomic_mass,
+            )
+            phi = solve_phi(Vort, pih, geometry, config.vorticity_average_atomic_mass)
+            _apply_exb_drift(working, config, geometry, transform, phi)
+        elif config.drift.enable_exb_drift:
+            phi = state["fields"]["phi"]
+            _apply_exb_drift(working, config, geometry, transform, phi)
+        divjdia_total = None
+        if config.include_vorticity:
+            divjdia_total = _apply_vorticity_diamagnetic(working, config, geometry, phi)
         if config.include_collisions:
             _apply_collisions(working, config)
+        if config.include_thermal_force:
+            _apply_thermal_force(working, config, geometry, transform)
+        if config.include_electron_viscosity:
+            _apply_electron_viscosity(working, config, geometry, transform, fv_geometry)
+        if config.include_ion_viscosity:
+            _apply_ion_viscosity(working, config, geometry, transform, fv_geometry)
+        if config.include_ionisation:
+            _apply_ionisation(working, config)
+        if config.include_recombination:
+            _apply_recombination(working, config)
+        if config.include_charge_exchange:
+            _apply_charge_exchange(working, config)
         overrides = {}
         if config.include_sheath_boundary_parallel:
             overrides = _apply_sheath_boundary(working, config, transform)
         if config.include_electron_force_balance:
             _apply_electron_force_balance(working, config, geometry, transform)
         fastest_wave = _compute_fastest_wave(working, config)
-        return _finally_pass(working, overrides, fastest_wave, config, geometry, transform, fv_geometry)
+        dstate = _finally_pass(working, overrides, fastest_wave, config, geometry, transform, fv_geometry)
+        if config.include_vorticity:
+            dstate["fields"]["vorticity"] = _compute_ddt_vorticity(
+                working, config, geometry, transform, phi, Vort, divjdia_total,
+            )
+        elif phi is not None:
+            # phi is a prescribed (not time-integrated) input here -- see
+            # physics/drifts.py's module docstring -- so its own ddt is a
+            # zero placeholder, purely to keep rhs()'s input/output pytree
+            # structure identical (see assert_structure_preserved).
+            dstate["fields"]["phi"] = jnp.zeros_like(phi)
+        return dstate
 
     return rhs
 

@@ -8,6 +8,22 @@ See tests/parity/README.md for the general pipeline this follows, and
 tests/validation_runs/evolve_density_mms_ny16/ for the archived run this
 test reads (grid file, BOUT.inp, dump -- reproducible via the commands
 recorded in that directory).
+
+IMPORTANT, found 2026-07-06 (see PARITY.md change log): hermes-3's own
+``SNh+`` diagnostic (species["density_source"]) is *exactly zero* in this
+dump, just like ``SNVh+`` in the evolve_momentum MMS test -- it's only
+populated when ``tracking`` is enabled, which this run doesn't do. The real
+MMS source (``[Nh+] source = 2.2847e-5*cos(y)`` in this run's BOUT.inp) is
+instead injected by BOUT++'s generic solver-level MMS machinery, invisible
+to the physics-model source code, evaluated at BOUT++'s cell-centre y
+location ``(index + 0.5) * dy``. An earlier version of this test read the
+(zero) ``SNh+`` diagnostic directly and attributed the resulting ~2.24e-5
+residual to "bsting_rf's chord-approximated g_22" -- that explanation was
+wrong (retracted; g_22 was independently confirmed to match hermes-3
+exactly on this grid, see grid/geometry.py's metric-trust policy). The real
+cause was this test omitting the entire MMS source term; with it included,
+the achieved precision is ~1.7e-13 (machine precision), matching
+evolve_momentum's own fix.
 """
 
 from pathlib import Path
@@ -30,6 +46,14 @@ DMP_FILE = RUN_DIR / "data" / "BOUT.dmp.0.nc"
 NORMALIZATION = Normalization.from_reference_quantities(Tnorm=5.0, Nnorm=1e18, Bnorm=1.0)
 
 
+def _mms_density_source(ny: int) -> np.ndarray:
+    """[Nh+] source = 2.2847e-5*cos(y) from this run's BOUT.inp, evaluated
+    at BOUT++'s cell-centre y location (see module docstring)."""
+    dy = 2 * np.pi / ny
+    y = (np.arange(ny) + 0.5) * dy
+    return 2.2847e-5 * np.cos(y)
+
+
 def test_evolve_density_matches_hermes3_first_rhs_evaluation():
     if not DMP_FILE.exists():
         import pytest
@@ -45,8 +69,10 @@ def test_evolve_density_matches_hermes3_first_rhs_evaluation():
 
     N = get_field(DMP_FILE, "Nh+", t_index=0)
     V = get_field(DMP_FILE, "Vh+", t_index=0)
-    source = get_field(DMP_FILE, "SNh+", t_index=0)
     ddt_N_hermes3 = get_field(DMP_FILE, "ddt(Nh+)", t_index=0)
+
+    source = _mms_density_source(raw_grid.ny).reshape(1, raw_grid.ny, 1)
+    source = np.broadcast_to(source, N.shape)
 
     ddt_N_mine = np.asarray(evolve_density(N, V, source, transform, fv_geometry))
 
@@ -66,17 +92,6 @@ def test_evolve_density_matches_hermes3_first_rhs_evaluation():
 
     diff = np.abs(ddt_N_mine - ddt_N_hermes3)[mask]
 
-    # This is a manufactured-solution case, so hermes3's own ddt(N) is a
-    # near-perfect cancellation down to O(1e-7) -- comparing against *that*
-    # tiny residual scale would demand bit-exact geometry, which bsting_rf's
-    # independently recomputed geometry (chord-approximated g_22, not
-    # hermes-3/Zoidberg's sub-stepped arc-length integration -- see
-    # grid/geometry.py) doesn't provide and isn't expected to: any
-    # geometry difference at the 1e-4-ish relative level shows up at ~full
-    # scale here precisely because the true answer is such a delicate
-    # cancellation. So judge against the characteristic size of the fields
-    # instead (N ~ O(1), V ~ O(0.1)) -- an absolute tolerance grounded in
-    # "how big is this residual relative to the quantities involved", not
-    # relative to the near-zero cancellation result. Measured achieved
-    # precision here is ~1.5e-5 (comfortable margin below 5e-5).
-    assert diff.max() < 5e-5, f"max abs diff {diff.max():.3e} (tolerance 5e-5)"
+    # Machine precision once the real MMS source is included (was ~2.24e-5
+    # when the source was wrongly omitted -- see module docstring).
+    assert diff.max() < 1e-9, f"max abs diff {diff.max():.3e} (tolerance 1e-9)"

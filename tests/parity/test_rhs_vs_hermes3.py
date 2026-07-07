@@ -31,13 +31,15 @@ from bsting_rf.physics.rhs import build_rhs
 
 VALIDATION_RUNS = Path(__file__).parent.parent / "validation_runs"
 
-# Configs without sound_speed fall back to evolve_momentum/pressure's own
-# per-species sqrt(T/AA) wave-speed default, which carries the same ~5e-6
-# geometry-precision floor evolve_momentum's own parity test already
-# established -- unrelated to whichever cross-term a given test here is
-# actually checking. Density/pressure hold to the tighter precision seen
-# everywhere else.
-TOL_NO_SOUND_SPEED = {"density": 1e-9, "momentum": 1e-5, "pressure": 1e-9}
+# Configs without a sound_speed component fall back to each species' own
+# sqrt(T/AA) wave-speed, matching evolve_{density,momentum,pressure}.cxx's
+# own per-species fallback exactly (physics/rhs.py::_finally_pass) -- not a
+# separate, looser precision band. An earlier version of this fallback used
+# wave_speed=0 instead, which left a spurious ~5e-6 residual in momentum
+# that was wrongly attributed to geometry precision (see PARITY.md's
+# 2026-07-06 entry); with the real fallback, momentum matches to the same
+# machine-precision band as density/pressure.
+TOL_NO_SOUND_SPEED = {"density": 1e-9, "momentum": 1e-9, "pressure": 1e-9}
 NORMALIZATION = Normalization.from_reference_quantities(Tnorm=5.0, Nnorm=1e18, Bnorm=1.0)
 AA_H, Z_H = 1.0, 1.0
 AA_E, Z_E = 1.0 / 1836.0, -1.0
@@ -78,11 +80,7 @@ def _species_state(dmp_file, name):
 
 def _check(dstate, dmp_file, name, mask, tol, checks=("density", "momentum", "pressure")):
     """``tol`` is either a single tolerance for every field, or a dict
-    keyed by field name -- momentum needs a looser one than density/
-    pressure, matching evolve_momentum's own already-established ~5e-6
-    geometry-precision floor (see its own parity test), unrelated to
-    whatever cross-term this particular rhs() configuration is checking.
-    """
+    keyed by field name."""
     field_key = {"density": "N", "momentum": "NV", "pressure": "P"}
     tol_map = tol if isinstance(tol, dict) else {f: tol for f in checks}
     for field in checks:
@@ -270,6 +268,39 @@ def test_rhs_matches_hermes3_with_quasineutral_and_zero_current():
     assert np.abs(Ne_mine - Ne_hermes3).max() < 1e-12
     assert np.abs(Ve_mine - Ve_hermes3).max() < 1e-12
 
+    mask = _mask(raw_grid, transform)
+    _check(dstate, dmp_file, "h+", mask, TOL_NO_SOUND_SPEED)
+
+
+def test_rhs_matches_hermes3_with_diamagnetic_drift():
+    raw_grid, geometry, transform, fv_geometry, dmp_file = _load(
+        "diamagnetic_drift_ny16", "MMS_straight_slab_8_32_4_True.fci.grid.nc"
+    )
+    if not dmp_file.exists():
+        import pytest
+
+        pytest.skip(f"validation run not present: {dmp_file}")
+
+    from bsting_rf.config.schema import DriftConfig
+
+    config = RunConfig(
+        grid_file=Path("unused"), normalization=NORMALIZATION, solver=SolverConfig(),
+        species_config=(
+            SpeciesConfig(name="h+", charge=Z_H, AA=AA_H,
+                          evolve_density=True, evolve_momentum=True, evolve_pressure=True),
+            SpeciesConfig(name="e", charge=Z_E, AA=AA_E, is_electron=True,
+                          evolve_density=True, evolve_momentum=True, evolve_pressure=True),
+        ),
+        drift=DriftConfig(enable_diamagnetic_drift=True),
+    )
+    rhs = build_rhs(geometry, transform, fv_geometry, config)
+    state = {"species": {"h+": _species_state(dmp_file, "h+"), "e": _species_state(dmp_file, "e")},
+             "fields": {}}
+    dstate = rhs(0.0, state, None)
+
+    # e's own fields are spatially uniform in this run, so its diamagnetic
+    # contribution is identically zero too (Arakawa bracket of two constants
+    # in x/z).
     mask = _mask(raw_grid, transform)
     _check(dstate, dmp_file, "h+", mask, TOL_NO_SOUND_SPEED)
 

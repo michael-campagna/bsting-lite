@@ -63,6 +63,23 @@ def evolve_momentum(
         wave_speed = jnp.zeros_like(N)
 
     Nlim_up, Nlim_down = yup(Nlim, transform), ydown(Nlim, transform)
+    # NOTE (2026-07-06): tried computing V_up/V_down as NV_up/(AA*Nlim_up)
+    # (interpolating NV and Nlim separately before dividing, matching
+    # BOUT-dev's Field3D operator/ parallel-slice propagation -- the same
+    # bug class fixed in ion_viscosity.py's eta/Bxy, see PRECISION_AUDIT.md
+    # category 8) to try to fix the sheath_boundary_parallel_ny32_v2
+    # nonboundary-point floor. Reverted: it regressed
+    # x_boundary_conditions_curved from ~1e-13 to ~5.8e-8 (Nlim's own
+    # density-floor clamp doesn't commute the same way V's construction
+    # does, evidently), and direct hermes-3 instrumentation proved the
+    # sheath residual isn't this at all -- hermes-3's V.yup() there is
+    # built from the *raw pre-reconstruction solver NV* (`NV_solver`,
+    # saved before `NV = AA*N*V` resets it to the self-consistent value),
+    # which genuinely differs from the dumped/reconstructed NV at a literal
+    # handful of points where the BOUT.inp's independent N/V/NV initial
+    # profile functions don't exactly agree -- not recoverable from a
+    # single dumped snapshot, so not a bsting_rf-fixable discrepancy. See
+    # PRECISION_AUDIT.md category 5 for the full writeup.
     V_up, V_down = yup(V, transform), ydown(V, transform)
     P_up, P_down = yup(P, transform), ydown(P, transform)
 

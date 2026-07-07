@@ -22,6 +22,22 @@ rather than silently fixed, per the "test as you go" pipeline
    cell-centre y-location, ``(index + 0.5) * dy`` -- confirmed by checking
    that this location makes the dumped Ph+ match its "solution" formula
    exactly) and checking the residual drops by ~10x once it's included.
+
+Found 2026-07-06 (see PARITY.md change log): the remaining ~5.2e-6 residual
+(after fix #2 above) was NOT a geometry-precision floor as originally
+claimed here -- that explanation was wrong and has been retracted (g_22 was
+independently confirmed to match hermes-3 exactly on this grid). The real
+cause: this run's ``[hermes] components = h+`` has no ``sound_speed``
+component, so hermes-3's evolve_momentum.cxx falls back to
+``fastest_wave = sqrt(T / AA)`` (its own species temperature/mass) instead
+of reading a shared ``state["fastest_wave"]`` -- see
+evolve_momentum.cxx/evolve_density.cxx/evolve_pressure.cxx's identical
+``if (state.isSet("fastest_wave")) {...} else { fastest_wave = sqrt(T /
+AA); }`` pattern. This test passed ``wave_speed=None`` (-> zero), silently
+dropping ``Div_par_fvv``'s whole numerical-dissipation term. With the
+correct fallback, achieved precision is ~4.0e-13 (machine precision). The
+same fallback is now implemented for the general RHS orchestration in
+``physics/rhs.py::_finally_pass``.
 """
 
 from pathlib import Path
@@ -73,8 +89,16 @@ def test_evolve_momentum_matches_hermes3_first_rhs_evaluation():
     source = _mms_momentum_source(raw_grid.ny).reshape(1, raw_grid.ny, 1)
     source = np.broadcast_to(source, N.shape)
 
+    # No sound_speed component in this run -> hermes-3 falls back to
+    # sqrt(T/AA) per species (see module docstring's 2026-07-06 finding).
+    AA = 1.0
+    wave_speed = np.sqrt(P / N / AA)
+
     ddt_NV_mine = np.asarray(
-        evolve_momentum(N, NV, P, AA=1.0, geometry=geometry, transform=transform, momentum_source=source)
+        evolve_momentum(
+            N, NV, P, AA=AA, geometry=geometry, transform=transform,
+            momentum_source=source, wave_speed=wave_speed,
+        )
     )
 
     mxg = raw_grid.mxg
@@ -86,7 +110,6 @@ def test_evolve_momentum_matches_hermes3_first_rhs_evaluation():
     mask[interior_x] = not_boundary[interior_x]
 
     diff = np.abs(ddt_NV_mine - ddt_NV_hermes3)[mask]
-    # Measured achieved precision here is ~5e-6 (comfortable margin below
-    # 1e-5) -- consistent with the same chord-approximated-g_22 precision
-    # band seen in the evolve_density parity check.
-    assert diff.max() < 1e-5, f"max abs diff {diff.max():.3e} (tolerance 1e-5)"
+    # Machine precision once the sqrt(T/AA) fastest_wave fallback is
+    # included (was ~5.2e-6 with wave_speed=0 -- see module docstring).
+    assert diff.max() < 1e-9, f"max abs diff {diff.max():.3e} (tolerance 1e-9)"
