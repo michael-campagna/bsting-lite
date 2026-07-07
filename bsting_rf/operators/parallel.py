@@ -95,9 +95,19 @@ def div_par_single(
     J: jnp.ndarray,
 ) -> jnp.ndarray:
     """Coordinates::Div_par(f), the single-argument form -- see module
-    docstring for the derivation. ``J``/``g_22_up``/``g_22_down``/``J_up``/
-    ``J_down`` are the (species-independent) metric fields' own FCI-
-    interpolated yup/ydown values, e.g. ``yup(geometry.J, transform)``.
+    docstring for the derivation. ``g_22_up``/``g_22_down``/``J_up``/
+    ``J_down`` are ``g_22``/``J`` *at* the field-line landing point --
+    prefer ``geometry.g_22_up/down``/``geometry.J_up/down`` (trusted from
+    the grid file's own ``forward_``/``backward_`` metric components) over
+    FCI-interpolating the base-plane ``geometry.g_22``/``geometry.J``
+    yourself (``yup(geometry.J, transform)`` etc.) -- confirmed 2026-07-06
+    that these are NOT equivalent on a genuinely curved grid (real
+    hermes-3 never obtains parallel metric slices by interpolation; see
+    ``grid/gridfile.py::load_parallel_metric_fields``), only coincidentally
+    equal on shear-free straight-slab grids where g_22 barely varies along
+    y. Only fall back to the FCI-interpolated approximation when the grid
+    file lacks the forward/backward metric fields (``geometry.g_22_up is
+    None``).
     """
     f_B_up = f_up * J_up / jnp.sqrt(g_22_up)
     f_B_down = f_down * J_down / jnp.sqrt(g_22_down)

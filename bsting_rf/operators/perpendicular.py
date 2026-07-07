@@ -237,3 +237,43 @@ def resolve_dagp_fv_factors(
     if "volume" in resolved:
         resolved["volume"] = resolved["volume"] / normalization.rho_s0**2
     return resolved
+
+
+def arakawa_bracket(f: jnp.ndarray, g: jnp.ndarray, dx: jnp.ndarray, dz: jnp.ndarray) -> jnp.ndarray:
+    """The energy-conserving Arakawa Poisson bracket {f, g}, ported from
+    BOUT-dev's own ``difops.cxx`` (``BRACKET_ARAKAWA`` case of ``bracket()``)
+    -- the scheme ``diamagnetic_drift_fci.cxx`` uses for its
+    ``bracket(logB, T*N/q, BRACKET_ARAKAWA)`` term. Per-y-plane, real
+    (non-periodic) x, periodic z -- as with every other x-direction operator
+    in this project, only ``interior_x = slice(mxg, nx - mxg)`` is
+    trustworthy, and since this reads x-1/x+1 directly with no FCI-boundary
+    flagging, a point's own x-neighbours must also be real interior points
+    (i.e. ``slice(mxg + 1, nx - mxg - 1)``, matching
+    ``div_a_grad_perp_fv``'s own "doubly safe interior_x" note).
+
+    Confirmed from source: this consumes plain index-space differences
+    (``f[i+1] - f[i]``, not divided by dx/dz beforehand) -- exactly the
+    ``(12*dx*dz)`` normalization applied once at the end, matching the C++'s
+    ``spacingFactor = 1/(12*dz*dx)``.
+    """
+    Fxp, Fxm = _shift_x_up(f), _shift_x_down(f)
+    Fzp, Fzm = _roll_z_up(f), _roll_z_down(f)
+    Fxpzp, Fxpzm = _roll_z_up(Fxp), _roll_z_down(Fxp)
+    Fxmzp, Fxmzm = _roll_z_up(Fxm), _roll_z_down(Fxm)
+
+    Gxp, Gxm = _shift_x_up(g), _shift_x_down(g)
+    Gzp, Gzm = _roll_z_up(g), _roll_z_down(g)
+    Gxpzp, Gxpzm = _roll_z_up(Gxp), _roll_z_down(Gxp)
+    Gxmzp, Gxmzm = _roll_z_up(Gxm), _roll_z_down(Gxm)
+
+    Jpp = (Fzp - Fzm) * (Gxp - Gxm) - (Fxp - Fxm) * (Gzp - Gzm)
+    Jpx = (
+        Gxp * (Fxpzp - Fxpzm) - Gxm * (Fxmzp - Fxmzm)
+        - Gzp * (Fxpzp - Fxmzp) + Gzm * (Fxpzm - Fxmzm)
+    )
+    Jxp = (
+        Gxpzp * (Fzp - Fxp) - Gxmzm * (Fxm - Fzm)
+        - Gxmzp * (Fzp - Fxm) + Gxpzm * (Fxp - Fzm)
+    )
+
+    return (Jpp + Jpx + Jxp) / (12.0 * dx * dz)

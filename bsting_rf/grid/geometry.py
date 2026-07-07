@@ -1,11 +1,44 @@
-"""Metric tensor and Jacobian, recomputed from primitive grid geometry.
+"""Metric tensor and Jacobian -- trusted from the grid file when Zoidberg
+provides a complete one, recomputed from primitive grid geometry otherwise.
 
-Per the plan, bsting_rf does not trust whatever ``g11``/``g_22``/``J``/etc.
-Zoidberg (or an externally-supplied production grid file) happens to write --
-production stellarator grids referenced by hermes-3 aren't guaranteed to come
-from a generator with the same conventions or accuracy, so this module
-rebuilds the metric directly from the per-plane embedding geometry ``R(x, z)``,
-``Z(x, z)`` at each fixed ``y``, plus the field-line trace connecting planes.
+**Policy (revised 2026-07-06)**: when a grid file carries the complete set
+of metric components (``g11/g13/g22/g33/g_11/g_13/g_22/g_33`` --
+``grid/gridfile.py::load_grid_metric_fields``), ``build_geometry`` uses them
+directly, matching how ``Bxy``/``dagp_fv_*`` are already trusted from the
+file rather than recomputed. This was originally NOT the policy: earlier
+versions of this module always recomputed the metric from R/Z embedding +
+field-line trace, on the reasoning that production stellarator grids aren't
+guaranteed to come from a generator with the same conventions/accuracy as
+the bundled Zoidberg pipeline. That reasoning still holds for grids that
+*don't* provide a complete metric -- the recomputation below remains the
+fallback for exactly that case.
+
+**Measured impact, and a correction to an earlier claim**: on every
+straight-slab MMS test grid this project's own validation suite uses, the
+self-computed metric (chord-approximated ``g_22``, finite-differenced
+``g_11``/``g_13``/``g_33``) turns out to be *bit-identical* (down to
+~1e-15) to Zoidberg's own stored values -- there's no curvature between
+y-planes on those grids for a chord to approximate away, and the poloidal
+finite-difference happens to reproduce the analytic derivative exactly for
+the smooth, low-order shapes those grids use. So this change measurably
+changes *nothing* about this project's existing validated precision
+numbers -- confirmed by direct before/after diffing, not assumed. An
+earlier claim that evolve_momentum's own ~5e-6 parity floor was caused by
+chord-approximated ``g_22`` was WRONG: that floor is still present,
+unchanged, after this fix (most likely caused by the hand-derived
+analytic MMS source term in that test's own harness, which is a test-file
+concern, not this module). On a REAL curved production grid, however
+(``/scratch/gpfs/mc9352/bsting_runs/helios_test_4/helios_jul1_fixed.nc``,
+a genuine stellarator equilibrium), the self-computed metric disagrees
+with Zoidberg's own by up to ~4% in ``g_22`` and over 100% in ``g_11`` --
+substantial, not a rounding effect -- confirming this recomputation is a
+real liability on genuinely curved geometry even though it happened to be
+invisible on every flat test grid used so far. That's the actual
+justification for this policy change.
+
+The recomputation, when needed, rebuilds the metric directly from the
+per-plane embedding geometry ``R(x, z)``, ``Z(x, z)`` at each fixed ``y``,
+plus the field-line trace connecting planes.
 
 This module's structure is grounded directly in BOUT++'s own
 ``Coordinates`` implementation (``src/mesh/coordinates.cxx``,
@@ -212,6 +245,20 @@ class Geometry:
     dy: np.ndarray
     dz: np.ndarray
 
+    # g_22/J *at the forward/backward field-line landing point* -- a
+    # genuinely different quantity from FCI-interpolating this class's own
+    # base-plane g_22/J (see grid/gridfile.py::load_parallel_metric_fields
+    # and fci.cxx's own comment: metric parallel slices must NOT be
+    # calculated by interpolation). None when the grid file doesn't carry
+    # the forward/backward metric components -- callers (currently just
+    # operators/parallel.py::div_par_single's callers) must fall back to
+    # FCI-interpolating g_22/J themselves in that case, understanding that
+    # as a lower-fidelity approximation valid mainly on shear-free grids.
+    g_22_up: np.ndarray | None
+    g_22_down: np.ndarray | None
+    J_up: np.ndarray | None
+    J_down: np.ndarray | None
+
 
 def _poloidal_covariant_metric(grid: RawGrid) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     dR_dx = _central_diff_x(grid.R, grid.dx)
@@ -273,26 +320,98 @@ def _christoffel_G1_G3(
     return G1, G3
 
 
+def _metric_from_grid_file(
+    grid_metric: dict[str, np.ndarray],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Trust Zoidberg's own metric directly -- see module docstring.
+    ``g12``/``g23`` (contravariant cross terms) are zero, matching every
+    real FCI grid file (never provided at all, not defaulted).
+    """
+    g_xx, g_yy, g_zz, g_xz = (
+        grid_metric["g_11"], grid_metric["g_22"], grid_metric["g_33"], grid_metric["g_13"],
+    )
+    g11, g22, g33, g13 = grid_metric["g11"], grid_metric["g22"], grid_metric["g33"], grid_metric["g13"]
+    # det(g_cov) for a metric with g_xy = g_yz = 0: g_yy*(g_xx*g_zz - g_xz^2).
+    jacobian = np.sqrt(g_yy * (g_xx * g_zz - g_xz**2))
+    return g_xx, g_xz, g_zz, g_yy, g11, g13, g33, g22, jacobian
+
+
+def _parallel_metric_up_down(
+    parallel_metric: dict[str, dict[str, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """g_22/J at the forward ("up") and backward ("down") field-line
+    landing point, from the grid file's own ``forward_``/``backward_``
+    metric fields -- see ``load_parallel_metric_fields``'s docstring for
+    why this can't be obtained by FCI-interpolating the base-plane metric."""
+
+    def jacobian(m: dict[str, np.ndarray]) -> np.ndarray:
+        return np.sqrt(m["g_22"] * (m["g_11"] * m["g_33"] - m["g_13"] ** 2))
+
+    fwd, bwd = parallel_metric["forward"], parallel_metric["backward"]
+    return fwd["g_22"], bwd["g_22"], jacobian(fwd), jacobian(bwd)
+
+
+def _bxy_with_x_boundary(grid: RawGrid) -> np.ndarray:
+    """hermes-3.cxx explicitly reapplies ``coord->Bxy.applyBoundary("neumann_o2")``
+    to Bxy's x guard cells every run, regardless of whatever guard-cell
+    values Zoidberg happened to write into the grid file's own ``Bxy``
+    array -- confirmed those two differ by O(1e-2) on the real curved
+    fci-example-1 grid (not a rounding-level difference). Found 2026-07-06
+    while root-causing a ~1e-9 ddt() floor localized (with 100% correlation)
+    to points whose FCI interpolation stencil reaches an x guard cell:
+    Bxy's *own* x-guard cells feed into ``cellarea_yup/ydown`` (via
+    ``By_cell_yhigh/ylow = 0.5*(Bxy + Bxy.yup()/ydown())``), so trusting
+    the file's raw (non-neumann_o2) Bxy guard cells there was silently
+    wrong on any grid where they differ from the reapplied value -- N and V
+    themselves were independently verified (via direct hermes-3
+    instrumentation) to interpolate correctly even at guard-touching
+    points, isolating the bug to Bxy specifically.
+
+    ``apply_x_boundary`` only implements ``mxg == 2`` (this project's only
+    real guard width) -- fall back to the file's raw ``Bxy`` unchanged for
+    any other ``mxg`` (e.g. small synthetic unit-test fixtures that don't
+    exercise real FCI dynamics) rather than raising.
+    """
+    if grid.mxg != 2:
+        return grid.Bxy
+
+    from bsting_rf.physics.boundary_x import XBoundaryCondition, apply_x_boundary
+
+    neumann_o2_zero = XBoundaryCondition("neumann", 0.0)
+    return np.asarray(apply_x_boundary(grid.Bxy, grid.dx, grid.mxg, neumann_o2_zero, neumann_o2_zero))
+
+
 def build_geometry(grid: RawGrid, toroidal_y: bool = True) -> Geometry:
-    g_xx, g_xz, g_zz = _poloidal_covariant_metric(grid)
-    g_yy = _parallel_covariant_metric(grid, toroidal_y)
-    g_xy = np.zeros_like(g_xx)
-    g_yz = np.zeros_like(g_xx)
+    if grid.grid_metric is not None:
+        g_xx, g_xz, g_zz, g_yy, g11, g13, g33, g22, jacobian = _metric_from_grid_file(grid.grid_metric)
+        g12 = g23 = np.zeros_like(g_xx)
+    else:
+        g_xx, g_xz, g_zz = _poloidal_covariant_metric(grid)
+        g_yy = _parallel_covariant_metric(grid, toroidal_y)
+        g_xy = np.zeros_like(g_xx)
+        g_yz = np.zeros_like(g_xx)
 
-    # Assemble g_{ij} as (nx, ny, nz, 3, 3) for a batched per-point inverse.
-    shape = g_xx.shape
-    g_cov = np.zeros(shape + (3, 3))
-    g_cov[..., 0, 0] = g_xx
-    g_cov[..., 1, 1] = g_yy
-    g_cov[..., 2, 2] = g_zz
-    g_cov[..., 0, 2] = g_cov[..., 2, 0] = g_xz
-    g_cov[..., 0, 1] = g_cov[..., 1, 0] = g_xy
-    g_cov[..., 1, 2] = g_cov[..., 2, 1] = g_yz
+        # Assemble g_{ij} as (nx, ny, nz, 3, 3) for a batched per-point inverse.
+        shape = g_xx.shape
+        g_cov = np.zeros(shape + (3, 3))
+        g_cov[..., 0, 0] = g_xx
+        g_cov[..., 1, 1] = g_yy
+        g_cov[..., 2, 2] = g_zz
+        g_cov[..., 0, 2] = g_cov[..., 2, 0] = g_xz
+        g_cov[..., 0, 1] = g_cov[..., 1, 0] = g_xy
+        g_cov[..., 1, 2] = g_cov[..., 2, 1] = g_yz
 
-    g_contra, jacobian = _invert_metric(g_cov)
-    g11, g13, g33 = g_contra[..., 0, 0], g_contra[..., 0, 2], g_contra[..., 2, 2]
+        g_contra, jacobian = _invert_metric(g_cov)
+        g11, g13, g33 = g_contra[..., 0, 0], g_contra[..., 0, 2], g_contra[..., 2, 2]
+        g22, g12, g23 = g_contra[..., 1, 1], g_contra[..., 0, 1], g_contra[..., 1, 2]
+
     G1, G3 = _christoffel_G1_G3(jacobian, g11, g13, g33, grid.dx, grid.dz)
     J_perp = np.sqrt(g_xx * g_zz - g_xz**2)
+
+    if grid.parallel_metric is not None:
+        g_22_up, g_22_down, J_up, J_down = _parallel_metric_up_down(grid.parallel_metric)
+    else:
+        g_22_up = g_22_down = J_up = J_down = None
 
     return Geometry(
         nx=grid.nx,
@@ -303,23 +422,27 @@ def build_geometry(grid: RawGrid, toroidal_y: bool = True) -> Geometry:
         g_11=g_xx,
         g_22=g_yy,
         g_33=g_zz,
-        g_12=g_xy,
+        g_12=np.zeros_like(g_xx),
         g_13=g_xz,
-        g_23=g_yz,
+        g_23=np.zeros_like(g_xx),
         g11=g11,
-        g22=g_contra[..., 1, 1],
+        g22=g22,
         g33=g33,
-        g12=g_contra[..., 0, 1],
+        g12=g12,
         g13=g13,
-        g23=g_contra[..., 1, 2],
+        g23=g23,
         J=jacobian,
-        Bxy=grid.Bxy,
+        Bxy=_bxy_with_x_boundary(grid),
         G1=G1,
         G3=G3,
         J_perp=J_perp,
         dx=grid.dx,
         dy=grid.dy,
         dz=grid.dz,
+        g_22_up=g_22_up,
+        g_22_down=g_22_down,
+        J_up=J_up,
+        J_down=J_down,
     )
 
 
@@ -352,4 +475,8 @@ def normalize_geometry(geometry: Geometry, normalization: Normalization) -> Geom
         J=geometry.J / rho_s0**3,
         J_perp=geometry.J_perp / rho_s0**2,
         Bxy=geometry.Bxy / normalization.Bnorm,
+        g_22_up=None if geometry.g_22_up is None else geometry.g_22_up / rho_s0**2,
+        g_22_down=None if geometry.g_22_down is None else geometry.g_22_down / rho_s0**2,
+        J_up=None if geometry.J_up is None else geometry.J_up / rho_s0**3,
+        J_down=None if geometry.J_down is None else geometry.J_down / rho_s0**3,
     )

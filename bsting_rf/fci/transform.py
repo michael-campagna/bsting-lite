@@ -40,6 +40,23 @@ def _corner_and_fraction(t_prime: np.ndarray, lo: int, hi: int, periodic: bool, 
     (hermite_spline_xz.cxx: i_corn >= xend -> i_corn = xend-1, t=1.0; i_corn <
     xstart -> i_corn = xstart, t=0.0). Periodic (z) wraps instead of clamping,
     and never counts as a domain-boundary crossing.
+
+    ``out_of_domain`` (x only) is evaluated on the *raw* ``t_prime`` value
+    against ``[xstart, xend]`` -- exactly ``fci.cxx``'s own
+    ``(xt_prime[i] >= xstart) and (xt_prime[i] <= xend)`` continue-if-not-
+    boundary check (``xend = hi - 1`` here), NOT on the floored corner index.
+    Found 2026-07-06 testing on a real curved production grid (hermes-3's
+    own tests/integrated/fci-example-1, zoidberg-w7x W7-X_smooth.nc): on
+    every straight-slab MMS test grid used up to that point, no field line
+    ever actually left the domain in x, so this distinction was invisible.
+    On a real grid it matters a lot -- a point with e.g. ``t_prime =
+    xend - 0.5`` (a fractional value strictly between the last two valid
+    grid points) floors to corner ``xend - 1 < hi``, so the old
+    floor-then-compare check wrongly called it interior, when hermes-3
+    itself already treats it as a real sheath/wall boundary crossing
+    (``sheath_boundary_parallel``'s job, not plain FCI interpolation) --
+    causing ddt() to differ by O(1) at those points once compared against a
+    real hermes-3 run with actual x-boundary crossings.
     """
     corner = np.floor(t_prime).astype(np.int64)
     frac = t_prime - corner
@@ -49,10 +66,21 @@ def _corner_and_fraction(t_prime: np.ndarray, lo: int, hi: int, periodic: bool, 
         out_of_domain = np.zeros_like(t_prime, dtype=bool)
         return corner, frac, out_of_domain
 
-    out_of_domain = (corner < lo) | (corner >= hi)
-    frac = np.where(corner >= hi, 1.0, frac)
+    xend = hi - 1
+    out_of_domain = (t_prime < lo) | (t_prime > xend)
+    # BOUT-dev's own clamp (hermite_spline_xz.cxx) triggers at `i_corn >=
+    # xend` (not `>= hi`) and snaps to `xend - 1`, one cell lower than this
+    # function's `hi - 1` -- found 2026-07-06 by observing a curved-grid
+    # ~1e-9 ddt() floor that was 100% correlated with points whose 4-tap
+    # stencil reaches into an x guard cell, even though the guard-cell
+    # *values* themselves were confirmed bit-identical to hermes-3's own.
+    # For `corner == xend` exactly, the old code left it unclamped with its
+    # natural (nonzero) fractional t_x, giving a stencil that reaches two
+    # cells past the last interior point (into two guard cells) instead of
+    # BOUT-dev's clamped one-sided stencil (t_x=1.0, reaching only one).
+    frac = np.where(corner >= xend, 1.0, frac)
     frac = np.where(corner < lo, 0.0, frac)
-    corner = np.where(corner >= hi, hi - 1, corner)
+    corner = np.where(corner >= xend, xend - 1, corner)
     corner = np.where(corner < lo, lo, corner)
     return corner, frac, out_of_domain
 

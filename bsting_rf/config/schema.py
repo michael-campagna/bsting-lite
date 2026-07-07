@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bsting_rf.config.normalization import Normalization
+from bsting_rf.physics.boundary_x import XBoundaryCondition
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,17 @@ class SpeciesConfig:
     dissipative: bool = False
     density_floor: float = 1e-5
 
+    # X-direction (radial/plasma-edge) boundary conditions on this species'
+    # own evolved fields -- see physics/boundary_x.py. Each is
+    # (inner, outer) or None to leave that field's x guard cells untouched
+    # (today's behaviour, and every existing test's default -- straight-
+    # slab MMS grids never exercise this at all). Applied once per rhs()
+    # call, before _build_working_species reads N/NV/P, matching where
+    # BOUT++'s own Solver applies them (before the physics model ever runs).
+    density_bc: tuple[XBoundaryCondition, XBoundaryCondition] | None = None
+    momentum_bc: tuple[XBoundaryCondition, XBoundaryCondition] | None = None
+    pressure_bc: tuple[XBoundaryCondition, XBoundaryCondition] | None = None
+
 
 @dataclass(frozen=True)
 class RunConfig:
@@ -91,6 +103,34 @@ class RunConfig:
     include_sheath_boundary_parallel: bool = False
     include_electron_force_balance: bool = False
     include_sound_speed: bool = False
+    # thermal_force.cxx -- bundles hermes-3's independently-toggled
+    # electron_ion/ion_ion (both default true in the real C++) behind one
+    # flag, matching the simplification already used for include_collisions.
+    include_thermal_force: bool = False
+    # ion_viscosity.cxx / electron_viscosity.cxx -- parallel-only scope
+    # (see physics/{ion,electron}_viscosity.py's module docstrings for what
+    # isn't ported and why). Both need include_collisions=True so
+    # collision_frequency is populated first.
+    include_ion_viscosity: bool = False
+    include_electron_viscosity: bool = False
+    ion_viscosity_heating: bool = True  # real C++ default
+    # amjuel_hyd_ionisation.cxx / amjuel_hyd_recombination.cxx /
+    # hydrogen_charge_exchange.cxx (same-isotope case only) -- see
+    # physics/rhs.py::_apply_ionisation/_apply_recombination/
+    # _apply_charge_exchange. Iterates every (neutral, ion) pair with
+    # matching AA (this project's proxy for "same isotope", since species
+    # aren't labelled with an isotope letter).
+    include_ionisation: bool = False
+    include_recombination: bool = False
+    include_charge_exchange: bool = False
+    # Self-consistent Phi (physics/vorticity.py) -- when True, phi is solved
+    # from state["fields"]["vorticity"] every rhs() call instead of being a
+    # prescribed external input; supersedes drift.enable_exb_drift's
+    # "prescribed phi" mode (see physics/rhs.py's module docstring). Fixed
+    # real hermes-3 defaults (diamagnetic=true, diamagnetic_polarisation=
+    # true, exb_advection=true/simplified) -- not independently toggled.
+    include_vorticity: bool = False
+    vorticity_average_atomic_mass: float = 1.0
 
     @staticmethod
     def from_dict(d: dict) -> "RunConfig":
