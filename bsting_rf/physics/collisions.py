@@ -2,20 +2,27 @@
 Purely algebraic (Component::transform, not finally/ddt) -- no operators,
 no y-derivatives.
 
-Scope: electron-electron, electron-(positive)ion, and ion-ion collisions
-only -- covers every species pair in bsting_rf's currently-validated (h+,
-e) system. electron_neutral/ion_neutral/neutral_neutral (all involving a
-neutral species) are not ported: bsting_rf has no neutral species yet, and
-porting untestable formulas risks silent bugs -- add them together with the
-first neutral-species component, not speculatively now.
+Scope: electron-electron, electron-ion, ion-ion (all Coulomb, NRL Formulary
+2019 p.34), plus electron-neutral/ion-neutral/neutral-neutral (hard-sphere,
+NRL's simpler charged-neutral/neutral-neutral elastic-scattering formula) --
+covers every species pair reachable once a neutral species exists (see
+physics/neutral_mixed.py).
 
 Two layers, matching collisions.cxx's own structure:
 
-- Collision-frequency formulas (NRL Formulary 2019 p.34): each takes
-  *normalized* T/N (bsting_rf's own convention throughout) plus a
-  ``Normalization`` to convert to the eV/m^-3 the underlying physics
-  formulas need internally, and returns the frequency already renormalized
-  (divided by ``Omega_ci``) -- so callers never see SI units.
+- Collision-frequency formulas: each takes *normalized* T/N (bsting_rf's
+  own convention throughout) plus a ``Normalization`` to convert to the
+  eV/m^-3 the underlying physics formulas need internally. The Coulomb
+  formulas convert to SI internally and divide by ``Omega_ci`` at the end;
+  the hard-sphere (*_neutral) formulas' inputs already cancel out to a
+  dimensionless (i.e. already-normalized) frequency directly -- confirmed
+  from source, `nu_12 = vrel_normalized * (density2_normalized * Nnorm) *
+  a0 * rho_s0`, and `Nnorm * a0 * rho_s0` is dimensionless by construction
+  (`rho_s0 = Cs0/Omega_ci`), so no separate ``/Omega_ci`` is applied for
+  these three -- unlike every Coulomb formula in this module, they also
+  apply no low-T/low-N floor at all (confirmed: collisions.cxx's own
+  electron_neutral/ion_neutral/neutral_neutral branches have no
+  ``floor()`` calls, unlike electron_electron/electron_ion/ion_ion).
 - ``collide()``: the momentum/energy exchange between two *different*
   species, given an already-normalized collision frequency -- ported from
   collisions.cxx's ``collide()``, specifically its
@@ -163,6 +170,46 @@ def ion_ion_collision_frequency(
         / (3.0 * (jnp.pi * (v1sq + v2sq)) ** 1.5 * (E0 * mass1) ** 2)
     )
     return nu / normalization.Omega_ci
+
+
+def electron_neutral_collision_frequency(
+    Te: jnp.ndarray, Nn: jnp.ndarray, normalization: Normalization
+) -> jnp.ndarray:
+    """nu_en (frequency for the electron species due to neutral species n),
+    already normalized -- no ``/Omega_ci`` needed, see module docstring.
+    Off by default in hermes-3 (``electron_neutral=false``)."""
+    a0 = 5e-19  # Cross-section [m^2]
+    vth_e = jnp.sqrt((MP / ME) * Te)
+    return vth_e * normalization.Nnorm * Nn * a0 * normalization.rho_s0
+
+
+def ion_neutral_collision_frequency(
+    T1: jnp.ndarray, A1: float, T2: jnp.ndarray, A2: float, N2: jnp.ndarray,
+    normalization: Normalization,
+) -> jnp.ndarray:
+    """nu_12 (frequency for a *charged* species 1 due to neutral species 2),
+    already normalized. Off by default in hermes-3 (``ion_neutral=false``).
+    Also valid electron-neutral-style physics if species 1 happened to be
+    charged and light, but electron-neutral uses its own distinct thermal-
+    speed formula above -- these are not interchangeable."""
+    a0 = 5e-19  # Cross-section [m^2]
+    vrel = jnp.sqrt(T1 / A1 + T2 / A2)
+    return vrel * N2 * normalization.Nnorm * a0 * normalization.rho_s0
+
+
+def neutral_neutral_collision_frequency(
+    T1: jnp.ndarray, A1: float, T2: jnp.ndarray, A2: float, N2: jnp.ndarray,
+    normalization: Normalization,
+) -> jnp.ndarray:
+    """nu_12 between two neutral species (also valid for neutral self-
+    collisions, species 1 == species 2), already normalized. On by default
+    in hermes-3 (``neutral_neutral=true``). Same ``vrel`` formula as
+    ``ion_neutral_collision_frequency``, only the cross-section differs --
+    kept as a separate function (not a shared default arg) to mirror
+    collisions.cxx's own separate, independently-toggled branches."""
+    a0 = jnp.pi * (2.8e-10) ** 2  # Cross-section [m^2], kinetic diameter ~2.8e-10 m
+    vrel = jnp.sqrt(T1 / A1 + T2 / A2)
+    return vrel * N2 * normalization.Nnorm * a0 * normalization.rho_s0
 
 
 def collide(

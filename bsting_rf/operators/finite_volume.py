@@ -69,12 +69,21 @@ def build_fv_geometry(geometry: Geometry, transform: FCITransform) -> FVGeometry
     cellvolume = geometry.J * geometry.dx * geometry.dy * geometry.dz
 
     # Cell-face-averaged g_22, needed by Div_par_K_Grad_par_mod. hermes-3.cxx
-    # tries to load these from the grid file first, falling back to this
-    # average only if absent -- per this project's "rebuild geometry, don't
-    # trust the file" policy (see grid/geometry.py), always recompute.
+    # tries to load g_22_cell_ylow/yhigh from the grid file first (rare --
+    # not present on any grid checked so far), falling back to
+    # 0.5*(g_22 + g_22.yup()) -- but g_22.yup() itself must come from the
+    # grid file's forward_g_22 (real hermes-3 never obtains parallel
+    # metric slices by interpolation, see grid/gridfile.py::
+    # load_parallel_metric_fields), not from FCI-interpolating this
+    # project's own base-plane g_22 the way a genuine field like N/P/V is
+    # interpolated. Found 2026-07-06 -- see evolve_pressure.py's identical
+    # fix and PARITY.md for the validated impact on Div_par(V).
     g_22 = geometry.g_22
-    g_22_up = yup(g_22, transform)
-    g_22_down = ydown(g_22, transform)
+    if geometry.g_22_up is not None:
+        g_22_up, g_22_down = geometry.g_22_up, geometry.g_22_down
+    else:
+        g_22_up = yup(g_22, transform)
+        g_22_down = ydown(g_22, transform)
     g_22_cell_yhigh = 0.5 * (g_22 + g_22_up)
     g_22_cell_ylow = 0.5 * (g_22 + g_22_down)
 
@@ -97,12 +106,33 @@ def div_par_mod(
     fv_geometry: FVGeometry,
     dissipative: bool = False,
     bndry_flux: bool = True,
+    f_up_bndry: jnp.ndarray | None = None,
+    f_down_bndry: jnp.ndarray | None = None,
+    v_up_bndry: jnp.ndarray | None = None,
+    v_down_bndry: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Finite-volume parallel divergence of v*f. Returns (ddt contribution,
     flow_ylow diagnostic), matching Div_par_mod's (return value, out-param).
+
+    ``*_bndry`` are the same boundary-override mechanism evolve_momentum.py
+    builds inline (see its module docstring) -- when given, they replace
+    the FCI-interpolated ``f``/``v`` companion at exactly the boundary-
+    flagged points. Needed by physics/neutral_mixed.py, whose own wall
+    boundary condition (a plain reflecting wall, not the ion Bohm
+    condition) evolve_density/evolve_pressure don't otherwise expose a way
+    to apply.
     """
     f_up, f_down = yup(f, transform), ydown(f, transform)
     v_up, v_down = yup(v, transform), ydown(v, transform)
+
+    if f_up_bndry is not None:
+        f_up = jnp.where(transform.forward.is_boundary, f_up_bndry, f_up)
+    if f_down_bndry is not None:
+        f_down = jnp.where(transform.backward.is_boundary, f_down_bndry, f_down)
+    if v_up_bndry is not None:
+        v_up = jnp.where(transform.forward.is_boundary, v_up_bndry, v_up)
+    if v_down_bndry is not None:
+        v_down = jnp.where(transform.backward.is_boundary, v_down_bndry, v_down)
 
     cellarea_yup = fv_geometry.cellarea_yup
     cellarea_ydown = fv_geometry.cellarea_ydown
@@ -143,6 +173,10 @@ def div_par_k_grad_par_mod(
     transform: FCITransform,
     fv_geometry: FVGeometry,
     bndry_flux: bool = True,
+    k_up: jnp.ndarray | None = None,
+    k_down: jnp.ndarray | None = None,
+    f_up: jnp.ndarray | None = None,
+    f_down: jnp.ndarray | None = None,
 ) -> tuple[jnp.ndarray, jnp.ndarray]:
     """Div(k * Grad_par(f)), ported from hermes-3's own
     ``div_ops.cxx::Div_par_K_Grad_par_mod`` (FCI branch) -- the parallel heat
@@ -155,9 +189,36 @@ def div_par_k_grad_par_mod(
     not the cell-centre one -- confirmed from source, this is deliberate
     (the comment there notes only B/dy/g_22 can be safely averaged between
     y-planes for this operator, since J may not be).
+
+    ``k_up``/``k_down``/``f_up``/``f_down`` are an override mechanism for
+    callers whose ``k``/``f`` are themselves a product or ratio of other
+    tracked fields (e.g. ion_viscosity's ``eta / Bxy``, ``sqrt(Bxy) * V``).
+    Found 2026-07-06: BOUT-dev's ``Field3D::operator/``/``operator*``
+    propagate parallel slices as ``(a/b).yup() = a.yup() / b.yup()`` (and
+    likewise for ``*``) -- dividing/multiplying the two operands' *already
+    separately interpolated* slices, NOT interpolating the combined
+    quotient/product field as a single field. Since FCI (Hermite-spline)
+    interpolation doesn't commute with division/multiplication on a
+    genuinely curved grid (`interp(a/b) != interp(a)/interp(b)` in
+    general), computing ``k = a/b`` first and then calling plain
+    ``yup(k, transform)`` (this function's default when no override is
+    given) gives a different, measurably wrong answer on curved grids --
+    confirmed via direct hermes-3 instrumentation, isolating a
+    ~3.8e-5-relative residual in `ion_viscosity`'s momentum contribution to
+    exactly this. Callers building `k`/`f` from other fields via `*`/`/`
+    must interpolate the *factors* separately and pass the combined
+    up/down values in through these overrides instead of relying on this
+    function's own (otherwise-correct, for a directly-tracked field like
+    `kappa_par` or `T`) interpolation of `k`/`f` themselves.
     """
-    k_up, k_down = yup(k, transform), ydown(k, transform)
-    f_up, f_down = yup(f, transform), ydown(f, transform)
+    if k_up is None:
+        k_up = yup(k, transform)
+    if k_down is None:
+        k_down = ydown(k, transform)
+    if f_up is None:
+        f_up = yup(f, transform)
+    if f_down is None:
+        f_down = ydown(f, transform)
 
     cellarea_yup = fv_geometry.cellarea_yup
     cellarea_ydown = fv_geometry.cellarea_ydown

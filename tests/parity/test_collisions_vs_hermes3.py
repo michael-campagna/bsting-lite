@@ -79,17 +79,22 @@ def test_collision_frequencies_match_hermes3():
     Khh_hermes3 = get_field(FREQ_DMP_FILE, "Kh+h+_coll", t_index=0)
 
     nu_ee = np.asarray(electron_electron_collision_frequency(Te, Ne, NORMALIZATION))
-    assert np.abs(nu_ee - Kee_hermes3).max() < 1e-9
+    assert np.abs(nu_ee - Kee_hermes3).max() < 1e-15
 
     nu_ei = np.asarray(electron_ion_collision_frequency(Te, Ne, Th, Nh, Z_H, A_H, NORMALIZATION))
-    assert np.abs(nu_ei - Keh_hermes3).max() < 1e-9
+    assert np.abs(nu_ei - Keh_hermes3).max() < 1e-15
 
     mom_coeff = electron_ion_momentum_coefficient(Z_H)
     nu2_contrib, _, _, _, _ = collide(nu_ei, A_E, A_H, Ne, Nh, momentum_coefficient=mom_coeff)
     assert np.abs(np.asarray(nu2_contrib) - Khe_hermes3).max() < 1e-13
 
+    # Kh+h+_coll's max diff over the FULL array (not masked) is dominated by
+    # a guard-cell diagnostic artifact at x=0 (N=T=0 there, outside the
+    # physical domain -- see PRECISION_AUDIT.md category 4), not a real
+    # precision issue -- interior points match to ~1e-19.
     nu_hh = np.asarray(ion_ion_collision_frequency(Th, Nh, A_H, Z_H, Th, Nh, A_H, Z_H, NORMALIZATION))
     assert np.abs(nu_hh - Khh_hermes3).max() < 1e-8
+    assert np.abs(nu_hh - Khh_hermes3)[2:-2].max() < 1e-15
 
 
 def test_collisions_energy_exchange_matches_hermes3_via_evolve_pressure():
