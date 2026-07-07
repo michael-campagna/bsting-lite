@@ -84,8 +84,20 @@ def evolve_pressure(
 
     advection, _ = div_par_mod(P, V, wave_speed, transform, fv_geometry, dissipative=dissipative)
 
-    J_up, J_down = yup(geometry.J, transform), ydown(geometry.J, transform)
-    g22_up, g22_down = yup(geometry.g_22, transform), ydown(geometry.g_22, transform)
+    # g_22/J *at* the field-line landing point -- trusted from the grid
+    # file when available (real hermes-3 never obtains these by FCI-
+    # interpolating the base-plane g_22/J; see grid/gridfile.py::
+    # load_parallel_metric_fields), falling back to that interpolation
+    # (a lower-fidelity approximation, invisible only on shear-free grids)
+    # when the grid file doesn't carry them. Found 2026-07-06: using the
+    # interpolation unconditionally left a real ~6e-6/1.2e-6 residual in
+    # ddt(P) on a genuinely curved grid -- see PARITY.md.
+    if geometry.g_22_up is not None:
+        J_up, J_down = geometry.J_up, geometry.J_down
+        g22_up, g22_down = geometry.g_22_up, geometry.g_22_down
+    else:
+        J_up, J_down = yup(geometry.J, transform), ydown(geometry.J, transform)
+        g22_up, g22_down = yup(geometry.g_22, transform), ydown(geometry.g_22, transform)
     work_done = div_par_single(V_up, V_down, J_up, J_down, g22_up, g22_down, geometry.dy, geometry.J)
 
     ddt_P = -advection - (2.0 / 3.0) * Pfloor * work_done

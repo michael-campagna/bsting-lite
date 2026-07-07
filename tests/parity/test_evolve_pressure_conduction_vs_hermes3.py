@@ -103,6 +103,11 @@ def test_evolve_pressure_conduction_matches_hermes3_first_rhs_evaluation():
     mask[interior_x] = not_boundary[interior_x]
 
     diff = np.abs(ddt_P_mine - ddt_Pe_hermes3)[mask]
-    # Measured achieved precision here is ~1.3e-8 against a field of
-    # magnitude ~0.03 (relative error ~4e-7).
-    assert diff.max() < 1e-6, f"max abs diff {diff.max():.3e} (tolerance 1e-6)"
+    # Previously ~1.3e-8 (relative ~4e-7) -- root-caused to the same
+    # proton-mass constant mismatch in config/normalization.py fixed
+    # 2026-07-06 (PRECISION_AUDIT.md category 6, since folded into
+    # category 5): rho_s0/Cs0/Omega_ci all derive from this constant, so
+    # every SI<->normalized conversion in the geometry/conduction pipeline
+    # carried the same ~1.5e-8 relative error. Now genuine machine
+    # precision (~3e-16).
+    assert diff.max() < 1e-13, f"max abs diff {diff.max():.3e} (tolerance 1e-13)"
