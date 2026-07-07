@@ -56,7 +56,7 @@ Status legend:
 |---|---|---|
 | `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to ~1e-14 (`tests/validation_runs/neutral_mixed_ny32`). |
 | `neutral_boundary.cxx` | ⏸️ | Alternate neutral boundary condition |
-| `recycling.cxx`, `recycling_fci.cxx` | ❌ | Wall recycling — not investigated, likely wanted eventually (real neutral source mechanism) |
+| `recycling.cxx`, `recycling_fci.cxx` | 🟡 | `physics/recycling.py`, wired via `SpeciesConfig.recycle_multiplier`/`recycle_energy_eV` + `config.include_target_recycling` (needs `include_sheath_boundary_parallel=True`). **Target-recycling branch only**: `RecyclingFCI::transform()` in the real C++ never actually computes `sol_recycle`/`pfr_recycle`/`neutral_pump` (declared, diagnosed, but dead code) — and no real FCI/stellarator example uses this component at all (confirmed by grepping every `examples/{fci,stellarator}/*/BOUT.inp`); the only real FCI-mode reference, `tests/integrated/1D-sheathtest-recycling-fci`, itself only sets `target_recycle`. Validated exactly (`~0.0`) against hermes-3's own `S{to}_target_recycle`/`E{to}_target_recycle` diagnostic channels (`tests/validation_runs/recycling_target_ny32`), plus a combined check that it composes correctly with `sheath_boundary_parallel` in the same `rhs()` call. |
 
 ## Collisions & viscosity
 
@@ -166,21 +166,23 @@ asymmetric cross-pair contributions), previously computed but discarded.
 **Core hydrogen atomic physics is now ported** (2026-07-06):
 `amjuel_hyd_ionisation.cxx` (✅), `amjuel_hyd_recombination.cxx` (✅), and
 `hydrogen_charge_exchange.cxx` (🟡, same-isotope only) — see the Atomic/
-molecular physics table above. `recycling`/`recycling_fci` remain ❌
-(wall/boundary particle recycling — a genuinely different kind of
-component, tied into `sheath_boundary_parallel`/neutral boundary
-conditions rather than a bulk reaction rate).
+molecular physics table above.
+
+**Target recycling is now ported** (2026-07-06): `recycling_fci.cxx`'s
+target-recycling branch (🟡 — see the Neutrals table above for what's out
+of scope and why: `sol_recycle`/`pfr_recycle`/`neutral_pump` are dead code
+in the real C++, and no real FCI/stellarator example uses this component
+at all).
 
 **Next up (not yet started, pick up here)**: choose the next tier from the
 remaining ❌ rows above. Candidates:
-1. `recycling.cxx` / `recycling_fci.cxx` — wall recycling, ties into the
-   already-ported `sheath_boundary_parallel`; relevant once a real neutral
-   species (`neutral_mixed.py`, already ported but not wired into
-   `_finally_pass`) is brought into a full production-style run.
-2. Impurity-species reaction/radiation physics (`adas_reaction`,
+1. Impurity-species reaction/radiation physics (`adas_reaction`,
    `amjuel_helium`, `radiation`, the `adas_{carbon,lithium,neon}`
    components) — only relevant if impurity seeding is ever brought into
    scope.
+2. `classical_diffusion.cxx`, `neutral_parallel_diffusion.cxx`,
+   `solkit_neutral_parallel_diffusion.cxx` — alternate/simpler transport
+   variants, not yet investigated.
 
 **Testing methodology, going forward (per user direction, 2026-07-05 and
 2026-07-06)**: (1) prefer a real non-orthogonal grid (e.g. `fci-example-1`'s
@@ -201,6 +203,37 @@ Alternative boundary conditions and alternative anomalous-diffusion
 variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
+
+- **2026-07-06 (target recycling)**: per user direction, ported
+  `recycling_fci.cxx`'s target-recycling branch only -- see the Neutrals
+  table above for why the `sol_recycle`/`pfr_recycle`/`neutral_pump`
+  branches are out of scope (dead code in the real C++; also unused by any
+  real FCI/stellarator example). `physics/recycling.py::
+  target_recycling_source` directly reuses `_apply_sheath_boundary`'s
+  `ion_boundary_values` output (`Nlim_up/down_bndry`, `V_up/down_bndry`)
+  as the sheath-consistent "next" density/velocity recycling needs at each
+  ion's own parallel-boundary points -- confirmed from source that this is
+  exactly what real hermes-3 does too (`sheath_boundary_parallel.cxx`
+  calls `setBoundary(species["density"/"velocity"], ...)`, and
+  `recycling_fci.cxx` runs after it in the same `rhs()` call's `transform()`
+  pass, reading those same values back via `pnt.ynext()`). Wired into
+  `physics/rhs.py` via `SpeciesConfig.recycle_multiplier`/
+  `recycle_energy_eV` (set on the ion) + `config.include_target_recycling`,
+  applied to every (neutral, ion) pair with matching AA (same convention
+  as ionisation/recombination/charge_exchange). Validated exactly
+  (`~0.0`) against hermes-3's own `S{to}_target_recycle`/
+  `E{to}_target_recycle` diagnostic channels on a new run extending
+  `sheath_boundary_parallel_ny32_v2` with a third, `disable_ddt`-pinned
+  neutral species (`tests/validation_runs/recycling_target_ny32`), plus a
+  combined check that adding recycling doesn't disturb the already-exact
+  sheath momentum equation. Deliberately does not compare hermes-3's own
+  `ddt(Nh)`/`ddt(Ph)` -- confirmed from source
+  (`evolve_density.cxx`/`evolve_pressure.cxx`) that a `disable_ddt`
+  species has its `ddt()` forced to exactly `0.0` *after* the real physics
+  computation, so the dump reflects a solver-level override, not the
+  actual recycling-inclusive derivative bsting_rf (no `disable_ddt`
+  concept) correctly returns -- the per-channel diagnostic comparison is
+  unaffected by this and is the primary validation.
 
 - **2026-07-06 (sheath_boundary_parallel_ny32_v2's non-boundary floor
   explained, not fixable)**: per user direction, root-caused the last

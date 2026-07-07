@@ -74,6 +74,12 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
     6. sheath_boundary_parallel: computes the boundary-guard overrides
        (Ni_next/Pi_next/Vi_next) evolve_momentum needs at points where a
        field line leaves the domain. (``_apply_sheath_boundary``)
+    6b. recycling (gated by ``config.include_target_recycling``,
+        target/y-boundary branch only -- see physics/recycling.py):
+        converts each recycling-enabled ion's outward sheath particle flux
+        (using sheath_boundary_parallel's Ni_next/Vi_next above, so must
+        run after it) into a density/energy_source contribution on its
+        matching (AA) neutral species. (``_apply_target_recycling``)
     7. electron_force_balance: computes Epar from the electron pressure
        gradient and applies the resulting force to every other charged
        species' momentum_source. (``_apply_electron_force_balance``)
@@ -129,6 +135,7 @@ from bsting_rf.operators.parallel import grad_par
 from bsting_rf.physics.boundary_x import apply_x_boundary
 from bsting_rf.physics.drifts import diamagnetic_drift_sources, exb_advection_term, exb_parallel_force
 from bsting_rf.physics.quasineutral import quasineutral_density
+from bsting_rf.physics.recycling import target_recycling_source
 from bsting_rf.physics.sheath_boundary_parallel import ion_boundary_values
 from bsting_rf.physics.sound_speed import sound_speed as _sound_speed
 from bsting_rf.physics.state import State
@@ -657,6 +664,34 @@ def _apply_sheath_boundary(
     return overrides
 
 
+def _apply_target_recycling(
+    working: Working,
+    config: RunConfig,
+    overrides: dict[str, dict[str, jnp.ndarray]],
+    fv_geometry: FVGeometry,
+) -> None:
+    """recycling_fci.cxx, target-recycling branch only -- see
+    physics/recycling.py's module docstring. Needs `overrides` (the
+    sheath-consistent Ni_next/Vi_next boundary values `_apply_sheath_boundary`
+    already computed for each ion species) -- must run after that call."""
+    for n, i in _neutral_ion_pairs(config):
+        if i.recycle_multiplier is None:
+            continue
+        ov = overrides.get(i.name)
+        if ov is None:
+            continue
+        wi, wn = working[i.name], working[n.name]
+        density_source, energy_source = target_recycling_source(
+            wi["N"], wi["V"],
+            ov["Nlim_up_bndry"], ov["V_up_bndry"],
+            ov["Nlim_down_bndry"], ov["V_down_bndry"],
+            fv_geometry, i.recycle_multiplier, i.recycle_energy_eV,
+            config.normalization.Tnorm,
+        )
+        wn["density_source"] = wn["density_source"] + density_source
+        wn["energy_source"] = wn["energy_source"] + energy_source
+
+
 def _apply_electron_force_balance(
     working: Working, config: RunConfig, geometry: Geometry, transform: FCITransform
 ) -> None:
@@ -828,6 +863,8 @@ def build_rhs(
         overrides = {}
         if config.include_sheath_boundary_parallel:
             overrides = _apply_sheath_boundary(working, config, transform)
+        if config.include_target_recycling:
+            _apply_target_recycling(working, config, overrides, fv_geometry)
         if config.include_electron_force_balance:
             _apply_electron_force_balance(working, config, geometry, transform)
         fastest_wave = _compute_fastest_wave(working, config)

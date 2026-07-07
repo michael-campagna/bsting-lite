@@ -84,6 +84,14 @@ class SpeciesConfig:
     momentum_bc: tuple[XBoundaryCondition, XBoundaryCondition] | None = None
     pressure_bc: tuple[XBoundaryCondition, XBoundaryCondition] | None = None
 
+    # Target (parallel/y-boundary) particle recycling -- see
+    # physics/recycling.py. Set on an *ion* species; applied to every
+    # (neutral, ion) pair with matching AA, same convention as ionisation/
+    # recombination/charge_exchange (physics/rhs.py::_neutral_ion_pairs).
+    # None (default) disables recycling for this ion species.
+    recycle_multiplier: float | None = None
+    recycle_energy_eV: float = 3.0  # real C++ default (target_recycle_energy)
+
 
 @dataclass(frozen=True)
 class RunConfig:
@@ -123,6 +131,11 @@ class RunConfig:
     include_ionisation: bool = False
     include_recombination: bool = False
     include_charge_exchange: bool = False
+    # recycling_fci.cxx, target-recycling branch only -- see
+    # physics/recycling.py and physics/rhs.py::_apply_target_recycling.
+    # Needs include_sheath_boundary_parallel=True (reads its ion boundary
+    # overrides). Per-ion opt-in is SpeciesConfig.recycle_multiplier.
+    include_target_recycling: bool = False
     # Self-consistent Phi (physics/vorticity.py) -- when True, phi is solved
     # from state["fields"]["vorticity"] every rhs() call instead of being a
     # prescribed external input; supersedes drift.enable_exb_drift's
