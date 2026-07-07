@@ -120,16 +120,37 @@ def test_sheath_boundary_matches_hermes3_via_evolve_momentum():
 
     assert boundary_here.any(), "test grid has no boundary points to check -- picked the wrong grid"
 
-    # Measured achieved precision at boundary points is ~2.7e-8 (worst-case
-    # over ALL interior points, boundary or not -- the geometry-precision
-    # floor already seen in evolve_density/evolve_momentum's own parity
-    # checks). At the specific boundary points, the achieved precision is
-    # actually ~6e-15 (essential machine epsilon) since the sheath algebra
-    # itself introduces no new approximation -- but we assert against the
-    # same 2.7e-8-ish scale as the other parity tests for consistency rather
-    # than something artificially tighter.
-    assert diff[boundary_here].max() < 1e-6, (
-        f"max abs diff at boundary points {diff[boundary_here].max():.3e} (tolerance 1e-6)"
+    # Boundary points (the sheath formula itself) are genuine machine
+    # precision (~5e-23). Non-boundary points retain a ~2.75e-8 floor --
+    # investigated 2026-07-06 in response to a direct question about
+    # component pass-ordering ("do you have access to the correct thing to
+    # pass into your function?"). An initial instrumentation attempt wrongly
+    # concluded hermes-3's real V.yup() is built from a pre-reconstruction
+    # NV_solver that's 0.0 for h+ at the worst point -- that was a bug in
+    # the debugging itself (unnamespaced outputVars() debug keys let the
+    # electron species instance overwrite h+'s values in the shared Options
+    # state tree). Fixing the instrumentation to be species-namespaced
+    # showed h+'s own NV_solver and reconstructed NV agree exactly there,
+    # disproving the claim. The real explanation: hermes-3's own dumped
+    # V.yup() was identical to V at every point sampled along a y-column,
+    # even on this straight/untwisted slab grid where the correct yup()
+    # value is V shifted to y+1 (bsting_rf's own yup(V) correctly reproduces
+    # that shift bit-for-bit at every point checked). So whatever
+    # parallel-slice cache V.yup() reads at outputVars()-time has already
+    # reverted to BOUT++'s Field3D trivial self-fallback -- it simply isn't
+    # the value Div_par_fvv used inside finally(). Confirmed: not a formula
+    # disagreement, but no access to the correct intermediate value from a
+    # single dumped snapshot -- not further diagnosable this way. Also
+    # confirmed NOT the config/normalization.py proton-mass bug (category
+    # 5, unchanged before/after that fix) and NOT an
+    # interpolation-commutativity bug (tried computing V_up as
+    # NV_up/(AA*Nlim_up) matching ion_viscosity's category-8 fix -- zero
+    # effect here, and it regressed a *different* curved-grid test
+    # elsewhere, so reverted -- see evolve_momentum.py's own note). Not a
+    # bsting_rf-fixable discrepancy. See PRECISION_AUDIT.md category 5 for
+    # the full writeup.
+    assert diff[boundary_here].max() < 1e-13, (
+        f"max abs diff at boundary points {diff[boundary_here].max():.3e} (tolerance 1e-13)"
     )
     assert diff[~boundary_here].max() < 1e-6, (
         f"max abs diff at non-boundary points {diff[~boundary_here].max():.3e} (tolerance 1e-6) "
