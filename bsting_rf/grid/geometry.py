@@ -450,10 +450,25 @@ def normalize_geometry(geometry: Geometry, normalization: Normalization) -> Geom
     """Rescale a raw (SI-unit) Geometry into hermes-3's rho_s0/Bnorm-normalized
     units -- see module docstring. dx/dy/dz are left untouched (already
     dimensionless index spacings, per hermes-3.cxx's own comment: "dx,dy and
-    dz are dimensionless, so J has SI units of volume"). G1/G3 are also left
-    unnormalized for now -- not exercised until Delp2/vorticity is ported;
-    their correct scaling will be derived and validated at that point rather
-    than guessed here.
+    dz are dimensionless, so J has SI units of volume").
+
+    G1/G3 (found 2026-07-06, once actually exercised by vorticity on a real
+    curved grid -- see PARITY.md): since ``_christoffel_G1_G3`` differences
+    ``J*g11``/``J*g13``/``J*g33`` with respect to the *dimensionless* x/z
+    index (not a physical length -- ``dx``/``dz`` are left unnormalized, as
+    noted above), differentiation doesn't change units, so
+    ``G1 = (d_X(J*g11) + d_Z(J*g13)) / J`` carries the *same* units as
+    ``g11``/``g13`` themselves (the metric's own physical scale, encoded
+    entirely in the contravariant components, not in J or the dimensionless
+    index derivatives) -- confirmed empirically against hermes-3's own
+    dumped G1/G3 on the real curved fci-example-1 grid: the mean of
+    (unnormalized G1) / (hermes-3's normalized G1) across the whole domain
+    is 3.031e7, matching ``1/rho_s0**2`` (2.993e7) to ~1%, with the
+    remaining scatter concentrated at boundary-adjacent points where the
+    two finite-difference schemes' edge treatment differs (expected, same
+    as every other operator in this project -- not itself a sign of a
+    further bug). So G1/G3 need the exact same ``* rho_s0**2`` scaling as
+    g11/g13/g33, not "left unnormalized".
     """
     import dataclasses
 
@@ -474,6 +489,8 @@ def normalize_geometry(geometry: Geometry, normalization: Normalization) -> Geom
         g23=geometry.g23 * rho_s0**2,
         J=geometry.J / rho_s0**3,
         J_perp=geometry.J_perp / rho_s0**2,
+        G1=geometry.G1 * rho_s0**2,
+        G3=geometry.G3 * rho_s0**2,
         Bxy=geometry.Bxy / normalization.Bnorm,
         g_22_up=None if geometry.g_22_up is None else geometry.g_22_up / rho_s0**2,
         g_22_down=None if geometry.g_22_down is None else geometry.g_22_down / rho_s0**2,

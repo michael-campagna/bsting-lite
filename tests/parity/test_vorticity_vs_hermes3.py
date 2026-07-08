@@ -148,17 +148,21 @@ def test_phi_dissipation_is_a_noop_for_fci():
 
     Vort = get_field(PHI_DISS_DMP_FILE, "Vort", t_index=1)
     phi = get_field(PHI_DISS_DMP_FILE, "phi", t_index=1)
+    Nh = get_field(PHI_DISS_DMP_FILE, "Nh+", t_index=1)
+    Ne = get_field(PHI_DISS_DMP_FILE, "Ne", t_index=1)
     Ph = get_field(PHI_DISS_DMP_FILE, "Ph+", t_index=1)
     Pe = get_field(PHI_DISS_DMP_FILE, "Pe", t_index=1)
     NVh = get_field(PHI_DISS_DMP_FILE, "NVh+", t_index=1)
     NVe = get_field(PHI_DISS_DMP_FILE, "NVe", t_index=1)
     ddt_vort_hermes3 = get_field(PHI_DISS_DMP_FILE, "ddt(Vort)", t_index=1)
 
+    Vh = NVh / (AA_H * np.maximum(Nh, 1e-5))
+    Ve = NVe / (AA_E * np.maximum(Ne, 1e-5))
     ddt_vort_mine = (
         diamagnetic_vort_source(Ph, geometry) + diamagnetic_vort_source(Pe, geometry)
         + exb_advection_vort(Vort, phi, geometry)
         + parallel_current_vort_source(
-            [(Z_H, NVh / AA_H), (Z_E, NVe / AA_E)], geometry, transform,
+            [(Z_H, Nh, Vh), (Z_E, Ne, Ve)], geometry, transform,
         )
     )
     ddt_vort_mine = np.asarray(ddt_vort_mine)

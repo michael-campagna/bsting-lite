@@ -69,7 +69,15 @@ class SpeciesConfig:
     anomalous_chi: float | None = None
     anomalous_nu: float | None = None
 
+    # evolve_pressure.cxx's parallel heat conduction -- see
+    # physics/rhs.py::_apply_thermal_conduction. kappa_coefficient=None uses
+    # the real C++ default, dispatched by species type (is_electron ->
+    # 3.16/sqrt(2), charge==0.0 -> 2.5 (neutral), else -> 3.9 (ion)) --
+    # hermes-3 itself dispatches this by name-string (name=="e"/"i"/contains
+    # "+"), but this project already partitions species this way everywhere
+    # else (see rhs.py's electrons/ions/neutrals lists).
     thermal_conduction: bool = False
+    kappa_coefficient: float | None = None
     dissipative: bool = False
     density_floor: float = 1e-5
 
@@ -144,17 +152,33 @@ class RunConfig:
     # true, exb_advection=true/simplified) -- not independently toggled.
     include_vorticity: bool = False
     vorticity_average_atomic_mass: float = 1.0
+    # operators/laplacian.py::solve_laplacian's GMRES parameters, exposed
+    # here because the right values are genuinely grid-size-dependent: the
+    # defaults (tol=1e-10) converge in ~1s on every flat MMS test grid used
+    # until 2026-07-06, but the same unpreconditioned GMRES took 30-45+
+    # minutes on a real curved grid ~36x larger (fci-example-1's W7-X grid)
+    # before being tuned here -- see PARITY.md's 2026-07-06 entry. Looser
+    # values trade Laplacian-invert accuracy for wall-clock time, same
+    # tradeoff hermes-3 itself makes via its own PETSc rtol/atol/pctype
+    # options (this project's Laplacian invert has no preconditioner yet;
+    # see the plan's M4 GPU-performance milestone).
+    vorticity_gmres_tol: float = 1e-10
+    vorticity_gmres_atol: float = 1e-14
+    vorticity_gmres_restart: int = 20
+    vorticity_gmres_maxiter: int | None = None
 
-    @staticmethod
-    def from_dict(d: dict) -> "RunConfig":
-        norm = Normalization.from_reference_quantities(
-            Tnorm=d["Tnorm"], Nnorm=d["Nnorm"], Bnorm=d["Bnorm"]
-        )
-        return RunConfig(
-            grid_file=Path(d["grid_file"]),
-            normalization=norm,
-            drift=DriftConfig(**d.get("drift", {})),
-            solver=SolverConfig(**d.get("solver", {})),
-            mxg=d.get("mxg", 2),
-            species=tuple(d.get("species", ())),
-        )
+    def validate(self) -> None:
+        """Raises ``config.components.IncompatibleComponentsError`` if
+        this config has two components set that are genuinely
+        incompatible in real hermes-3 (e.g. ``include_electron_force_
+        balance`` and ``include_vorticity``) -- see ``config/
+        components.py``'s ``INCOMPATIBLE_FLAG_PAIRS`` table, which this
+        directly serves the "make sure the RHS composition adjusts
+        correctly as more (possibly mutually exclusive) physics is
+        added" requirement: a new incompatibility found while porting
+        new physics is a one-line table entry there, not a new
+        mechanism. Called automatically at the end of ``from_bout_inp``;
+        callers building a ``RunConfig`` by hand may call it too."""
+        from bsting_rf.config.components import check_compatibility
+
+        check_compatibility(self)

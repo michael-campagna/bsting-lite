@@ -29,7 +29,7 @@ Status legend:
 |---|---|---|
 | `evolve_density.cxx` | ✅ | `physics/evolve_density.py` |
 | `evolve_momentum.cxx` | ✅ | `physics/evolve_momentum.py` |
-| `evolve_pressure.cxx` | ✅ | `physics/evolve_pressure.py`; `thermal_conduction` accepted but not wired to a self-consistent `kappa_par` (see Collisions row) |
+| `evolve_pressure.cxx` | ✅ | `physics/evolve_pressure.py`; `thermal_conduction` now self-consistently wired to `collision_frequency` (task #37, 2026-07-08) via `physics/rhs.py::_apply_thermal_conduction` — see Collisions & viscosity row |
 | `sound_speed.cxx` | ✅ | `physics/sound_speed.py` |
 | `quasineutral.cxx` | ✅ | `physics/quasineutral.py` |
 | `zero_current.cxx` | ✅ | `physics/zero_current.py` |
@@ -46,7 +46,7 @@ Status legend:
 | `anomalous_diffusion_3d.cxx` | ✅ | `physics/anomalous_diffusion_3d.py`, the real non-orthogonal (dagp_fv) FCI operator |
 | `anomalous_diffusion.cxx` | ⏸️ | Older z-averaged variant; anomalous_diffusion_3d is the one every real FCI example uses |
 | `anomalous_diffusion_nonorthog.cxx` | ⏸️ | Alternate variant |
-| `classical_diffusion.cxx` | ❌ | Classical (not anomalous) cross-field transport, not investigated |
+| `classical_diffusion.cxx` | ⏸️ | Investigated (2026-07-08): calls BOUT-dev's plain `FV::Div_a_Grad_perp` (`external/BOUT-dev/src/mesh/fv_ops.cxx:26-68`), which throws `"FCI does not work with FV methods in y direction"` (line 66-68) whenever called on an FCI mesh — confirmed directly from source, not assumed. hermes-3 itself cannot run this component on any of this project's real stellarator/FCI grids, so there is no way to generate a real hermes-3 reference to validate a port against. Structurally incompatible with FCI, not just unused by examples — same permanently-out-of-scope treatment as `full_velocity.cxx` above, for the same class of reason (compiled/runtime-incompatible with a 3D FCI metric). |
 | `neutral_parallel_diffusion.cxx` | ❌ | Alternate/simpler neutral transport, not investigated |
 | `solkit_neutral_parallel_diffusion.cxx` | ❌ | SOLKiT-style variant, not investigated |
 
@@ -62,7 +62,7 @@ Status legend:
 
 | hermes-3 component | Status | Notes |
 |---|---|---|
-| `collisions.cxx` | ✅ | `physics/collisions.py` — all 6 pairs (e-e, e-i, i-i, e-n, i-n, n-n) ported and validated (`tests/validation_runs/collisions_ny16`, `collisions_neutral_ny32`). **Updated 2026-07-06**: `physics/rhs.py::_apply_collisions` now accumulates each species' `collision_frequency` (self-collisions for e-e/ion-ion/neutral-neutral, plus every cross pair's asymmetric `nu2_contribution` — `collide()` already computed this but it was previously discarded) — needed by `ion_viscosity`/`electron_viscosity` below. Still not fed into `evolve_pressure`'s `thermal_conduction` self-consistently. |
+| `collisions.cxx` | ✅ | `physics/collisions.py` — all 6 pairs (e-e, e-i, i-i, e-n, i-n, n-n) ported and validated (`tests/validation_runs/collisions_ny16`, `collisions_neutral_ny32`). **Updated 2026-07-06**: `physics/rhs.py::_apply_collisions` now accumulates each species' `collision_frequency` (self-collisions for e-e/ion-ion/neutral-neutral, plus every cross pair's asymmetric `nu2_contribution` — `collide()` already computed this but it was previously discarded) — needed by `ion_viscosity`/`electron_viscosity` below. **Updated 2026-07-08 (task #37)**: now also feeds `evolve_pressure`'s `thermal_conduction` self-consistently, via `physics/rhs.py::_apply_thermal_conduction` — validated to machine precision on a real curved grid (`tests/validation_runs/thermal_conduction_curved`). |
 | `ion_viscosity.cxx` | 🟡 | `physics/ion_viscosity.py`, wired via `config.include_ion_viscosity`. Parallel-only scope (`perpendicular=false`, the real default) — the perpendicular stress-tensor piece needs a curvature vector (`bxcv`, a tokamak-equilibrium-grid field no real FCI/stellarator grid provides) plus a `DivJextra`/vorticity coupling and z-averaged (`DC()`) quantities that don't make sense for a genuinely 3D stellarator field; not ported. `eta_limit_alpha` flux limiter (default off) also not ported. Not used by any real FCI/stellarator example — ported anyway per "include all the same physics". Validated on the real curved `fci-example-1` grid (`tests/validation_runs/viscosity_curved`) to ~8e-9. |
 | `electron_viscosity.cxx` | ✅ | `physics/electron_viscosity.py`, wired via `config.include_electron_viscosity`. Parallel-only (the whole component only has a parallel piece); `eta_limit_alpha` flux limiter (default off) not ported. Not used by any real FCI/stellarator example — ported anyway. Validated alongside `ion_viscosity.cxx` above, momentum to ~1.6e-11. |
 
@@ -103,7 +103,7 @@ Status legend:
 | `solkit_hydrogen_charge_exchange.cxx` | ⏸️ | Investigated (2026-07-06): an alternative (SOL-KiT-style) charge-exchange rate coefficient — redundant with the now-ported AMJUEL-based `hydrogen_charge_exchange.cxx`. Deprioritize. |
 | `adas_reaction.cxx`, `amjuel_helium.cxx` (+ `adas_carbon`/`adas_lithium`/`adas_neon`, not separately listed) | ❌ | ADAS/AMJUEL reaction-rate databases for **impurity** species (carbon, lithium, neon, helium) — not relevant to this project's pure-hydrogen (h/h+/e) scope; would only matter if impurity seeding/radiation is ever added. |
 | `radiation.cxx` | ❌ | Base class for impurity radiated-power models (consumed by the ADAS components above) — hydrogen's own radiative losses are already included via `amjuel_hyd_ionisation`/`recombination`'s radiation coefficient tables. Not relevant without impurities. |
-| `snb_conduction.cxx` | ❌ | Schurtz-Nicolai-Busquet nonlocal electron heat conduction — an alternative to `evolve_pressure`'s standard (Spitzer) `thermal_conduction`, which itself isn't self-consistently wired yet (needs `collision_frequency`, now available — see Collisions & viscosity row). Not investigated further; a more advanced feature than the standard conduction path. |
+| `snb_conduction.cxx` | ❌ | Schurtz-Nicolai-Busquet nonlocal electron heat conduction — an alternative to `evolve_pressure`'s standard (Spitzer) `thermal_conduction`, now self-consistently wired (task #37, 2026-07-08 — see Collisions & viscosity row). Not investigated further; a more advanced feature than the standard conduction path. |
 
 Core hydrogen ionisation/recombination/charge-exchange physics (the part
 relevant to a pure hydrogen plasma) is now ported. What remains
@@ -180,9 +180,10 @@ remaining ❌ rows above. Candidates:
    `amjuel_helium`, `radiation`, the `adas_{carbon,lithium,neon}`
    components) — only relevant if impurity seeding is ever brought into
    scope.
-2. `classical_diffusion.cxx`, `neutral_parallel_diffusion.cxx`,
-   `solkit_neutral_parallel_diffusion.cxx` — alternate/simpler transport
-   variants, not yet investigated.
+2. `neutral_parallel_diffusion.cxx`, `solkit_neutral_parallel_diffusion.cxx`
+   — alternate/simpler neutral transport variants, not yet investigated.
+   (`classical_diffusion.cxx` investigated 2026-07-08 and found permanently
+   out of scope — see the Transport table above.)
 
 **Testing methodology, going forward (per user direction, 2026-07-05 and
 2026-07-06)**: (1) prefer a real non-orthogonal grid (e.g. `fci-example-1`'s
@@ -203,6 +204,534 @@ Alternative boundary conditions and alternative anomalous-diffusion
 variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
+
+- **2026-07-08 (later still): real BOUT.inp → RunConfig loader, full
+  FieldFactory fidelity**: per user direction that as more (potentially
+  mutually incompatible) physics is ported, bsting_rf's input should be
+  "the same BOUT.inp that is fed to BSTING," not a hand-transcribed Python
+  `RunConfig` -- every validation run in this project until now used the
+  latter. Investigating found `config/parser.py::parse_bout_inp` (already
+  existing, structural `[section]`/`key=value` parsing) was never actually
+  wired to `RunConfig` construction anywhere, and `RunConfig.from_dict`
+  was stale/dead code (unused, missing most of `RunConfig`'s own fields) --
+  removed. Per user decision, built full FieldFactory expression fidelity
+  (not just component/species selection), staged as:
+
+  1. **`config/expressions.py`** -- a mechanical (token-by-token, not
+     precedence-table-derived) port of BOUT-dev's `ExpressionParser`
+     (`external/BOUT-dev/src/sys/expressionparser.cxx`) + built-in
+     generator registry (`field_factory.cxx`). Grammar confirmed from
+     source, not guessed: binary op precedence table, reserved-character
+     set, number/identifier lexing (including backtick-quoted identifiers
+     and implicit multiplication, e.g. `2x` = `2*x`), and every confirmed-
+     used function (`sin cos tan acos asin atan sinh cosh tanh exp log
+     sqrt abs erf gauss H fmod min max clamp power round where`).
+     Deliberately reproduces BOUT-dev's own unary-minus quirk (`2*-3`
+     parses as `(2*0)-3 = -3`, not the "obvious" `-6`) rather than a
+     tidier reimplementation, since full fidelity means matching BOUT.inp's
+     actual behaviour. `sum()`, `[context=value]` blocks, `{param}`
+     syntax, `ballooning()`/`mixmode()`/`tanhhat()` explicitly out of
+     scope (tokamak-topology/PRNG/profile functions, unused by any real
+     FCI/stellarator example) -- raise a clear error rather than silently
+     mis-parsing.
+  2. **`config/coordinates.py`** -- the `x`/`y`/`z`/`t` binding every
+     expression needs, **empirically verified** (not just derived from
+     reading `generator_context.cxx`/`boutmesh.cxx` source) against a real
+     hermes-3 run on the actual W7-X grid this project uses
+     (`tests/validation_runs/xyz_coordinates_curved`): `[Nh+]`/`[NVh+]`/
+     `[Ph+]` set to `function = x`/`y`/`z`, dumped, and compared directly.
+     `x`/`y` match hermes-3 exactly at every interior point; `z` matches
+     everywhere. Guard cells: `x` does not match a linear extrapolation
+     (hermes-3 reflects about the boundary instead) -- already the exact
+     region every parity test's mask excludes, so harmless; `y`'s guard
+     cells wrap periodically, and the *same* interior formula taken modulo
+     `2*pi` was confirmed to reproduce them exactly too (implemented, a
+     real improvement).
+  3. **`config/resolve.py`** -- cross-reference resolution (`section:key`,
+     backtick-quoted, and bare same-or-ancestor-section lookups), mirroring
+     `ExpressionParser::resolve()`/`FieldFactory::findOption()` exactly
+     (`field_factory.cxx`:314-410) including `findOption`'s own
+     parent-chain walk-up for bare names (not just "current section").
+     `units:*` (from `Normalization`) and `mesh:*` (any grid-file
+     variable) resolve too. Found and fixed a real bug in this project's
+     own new code during unit testing: the infinite-recursion guard
+     originally keyed on the *caller's* section + raw name string, which
+     never actually caught a cycle spanning multiple sections (each hop
+     produces a different key); fixed to key on the *resolved location*
+     instead (where the value physically lives), matching how hermes-3's
+     own cache/lookup-stack is keyed.
+  4. **`config/boundary_parser.py`** -- `dirichlet`/`dirichlet_o2`/
+     `neumann`/`neumann_o2`/`neumann_O2` + optional `(value)` (itself a
+     full expression) into `physics/boundary_x.py::XBoundaryCondition`,
+     matching that module's own already-established scope exactly (same
+     two operators, scalar-only value -- a genuinely spatially-varying
+     boundary value is out of scope and raises a clear error, since
+     `apply_x_boundary` has no code path to receive one).
+  5. **`config/components.py`** -- a plain lookup table (not a dynamic-
+     dispatch mechanism) from hermes-3 component/species-type names to
+     `RunConfig`/`SpeciesConfig` fields, including a regex classifier for
+     the AMJUEL/hydrogen reaction-equation component names (e.g.
+     `"h + e -> h+ + 2e"` -> ionisation), confirmed against this project's
+     own real `atomic_reactions_curved` BOUT.inp. Also
+     `RunConfig.validate()` (`INCOMPATIBLE_FLAG_PAIRS`): a small,
+     data-driven table of known-incompatible component pairs, seeded with
+     `electron_force_balance`+`vorticity` -- this is what directly serves
+     "make sure the RHS composition adjusts correctly as more physics is
+     added": a newly-discovered incompatibility is a one-line table entry
+     from now on, not a new mechanism.
+  6. **`config/loader.py`** -- `load_run_config`/`load_initial_state`
+     assemble stages 1-5 into a real, working `RunConfig` + initial
+     `State` from a BOUT.inp path. Species are discovered from
+     `[hermes] components=` by checking which entries name their own
+     section with a `type=` key -- no hardcoded species-name list needed.
+
+  **Capstone end-to-end validation**
+  (`tests/parity/test_bout_inp_loader_end_to_end.py`,
+  `tests/validation_runs/thermal_conduction_curved/
+  bout_inp_loader_metadata.json`): loaded task #37's own real archived
+  BOUT.inp (unmodified, the same file already fed to hermes-3) through
+  the new loader with **zero hand-written Python `RunConfig`** --
+  species discovery, `type=`/`charge`/`AA` (including `AA = 1.0 / 1836.0`
+  as a genuine expression, not a plain float) parsing, `thermal_conduction`,
+  and `include_collisions` all came from the BOUT.inp text alone. Two
+  checks both pass: (1) the loader's evaluated `function=` initial
+  conditions match hermes-3's own t=0 dump exactly at every interior
+  point (x guard cells differ, per the already-documented coordinates.py
+  limitation -- masked, same as every other test); (2) feeding that state
+  through `build_rhs` (built from the *loaded* `RunConfig`) reproduces
+  hermes-3's own `ddt()` diagnostics to the same genuine machine precision
+  every hand-configured parity test in this project already achieves.
+
+  **Follow-up, not yet done**: this end-to-end check exercises species
+  discovery + collisions + thermal_conduction; `anomalous_D`/`chi`/`nu`
+  field evaluation, boundary-condition parsing, `[Vort]` initial
+  conditions, and `diamagnetic_drift_fci`/`sheath_boundary_parallel`
+  component mapping are each unit-tested individually (stages 1-5) but not
+  yet combined in one real end-to-end BOUT.inp run -- a natural next step
+  is rerunning this same pair of checks against
+  `trajectory_all_physics_curved_with_sheath`'s real BOUT.inp, which
+  exercises all of them at once.
+
+- **2026-07-08 (later still, task #37): thermal_conduction self-consistently
+  wired to collision_frequency**: per user direction to start on the
+  remaining physics gaps, `evolve_pressure.cxx`'s parallel heat conduction
+  term (`kappa_par = kappa_coefficient * Pfloor * tau / AA`,
+  `tau = 1/collision_frequency`) is now computed from real
+  collision physics (`physics/rhs.py::_apply_thermal_conduction`, run
+  after `_apply_collisions`) instead of only accepting a precomputed
+  `kappa_par` from an external source. `kappa_coefficient` defaults per
+  species type (`is_electron` -> `3.16/sqrt(2)`, `charge==0.0` -> `2.5`
+  (neutral), else -> `3.9` (ion) — the equivalent of hermes-3's own
+  name-string-based `identifySpeciesType` dispatch, adapted to this
+  project's existing charge/`is_electron` partition) with an optional
+  per-species override (`SpeciesConfig.kappa_coefficient`).
+  `evolve_pressure.py` itself needed no change to its core formula —
+  `kappa_par` support already existed there from when the component was
+  first ported, gated on a value that was, until now, always supplied
+  externally (e.g. read from a hermes-3 dump for validation).
+
+  First attempt naively applied `ion_viscosity.py`'s separately-
+  interpolated-factors fix (needed there because `eta/Bxy` combines a
+  fresh temporary with `Bxy`, a geometry field carrying real precomputed
+  parallel slices) to `kappa_par`'s `Pfloor`/`tau` factors too, on the
+  assumption it would generalize. It didn't: a small (~8.7e-11 to ~1.1e-8),
+  not-boundary-localized residual remained. Root-caused via direct
+  hermes-3 C++ instrumentation of `EvolvePressure::finally()` (reverted
+  after, `git diff` confirmed clean): `collision_frequency` (and hence
+  `tau`) is itself a fresh temporary built the same `rhs()` call, with no
+  precomputed parallel slices of its own — hermes-3's own
+  `kappa_par.yup()`/`.ydown()` are a plain, on-demand FCI interpolation of
+  the whole *combined* `kappa_par` field, confirmed by comparing three
+  candidate interpolation strategies against hermes-3's own printed
+  slice values at a real curved-grid point: the naive combined-field
+  interpolation matched to the last printed digit; the separately-
+  interpolated-factors version did not. Reverted to the naive approach —
+  genuine machine precision on the first re-test.
+
+  Along the way, caught and fixed a bug in the *debugging harness itself*
+  (not a physics bug): `io/hermes3_dump.py::get_field()` strips the
+  y-guard row from a dumped array (returns `ny=8`, not the mesh's full
+  `LocalNy=10`), so a raw C++ `Field3D` index and a `get_field()`-derived
+  array index differ by one in `y` — an early debug comparison used
+  mismatched indices between the two and produced a spurious ~2% apparent
+  `collision_frequency` discrepancy that was actually just two different
+  grid points being compared. Worth remembering for any future direct-
+  C++-instrumentation debugging session that picks a grid index from a
+  Python-side `get_field()` array.
+
+  Validated on the real curved `fci-example-1` grid, both species
+  (exercising the electron and ion `kappa_coefficient` branches in one
+  run), `ddt(P)` to genuine machine precision at 3 real snapshots
+  (`tests/validation_runs/thermal_conduction_curved`).
+
+- **2026-07-08 (first multi-step trajectory check, task #36)**: per user
+  direction ("let's move on to the multi-step trajectory... it should be
+  possible to do both" RHS-per-snapshot and integrated-trajectory checks
+  simultaneously), built `tests/validation_runs/trajectory_all_physics_curved`
+  (fci-example-1's W7-X grid, `components = h+, e, collisions,
+  diamagnetic_drift_fci, vorticity`, h+'s anomalous_diffusion_3d,
+  `nout=2` -> t=0, 0.001, 0.002) and its parity test
+  (`tests/parity/test_trajectory_all_physics_curved.py`), the first
+  validation run in this project combining collisions, diamagnetic drift,
+  anomalous diffusion, and vorticity simultaneously on a real curved grid.
+
+  Getting the BOUT.inp to even *run* surfaced two hermes-3
+  component-compatibility constraints never exercised by any earlier
+  validation run in this project (every prior test used vorticity XOR
+  {electron_force_balance, sheath_boundary_parallel}, never both):
+  1. `electron_force_balance` and `vorticity` are genuinely mutually
+     exclusive in real hermes-3 -- `electron_force_balance.cxx` throws if
+     `state["fields"]["phi"]` is already set, since it's an *alternative*
+     closure for the parallel electric field, not a supplement to
+     vorticity's self-consistent phi solve. Not a bug to fix -- electrons
+     here fully evolve their own N/NV/P instead, so no closure component
+     is needed.
+  2. `sheath_boundary_parallel` and `vorticity` hit a real
+     `ComponentScheduler` "already used" write-once conflict over
+     `state["fields"]["phi"]` (`sheath_boundary_parallel.cxx` ~line 341)
+     with this run's component order. Left out of this first combined run
+     rather than chased down further at the time. **Correction (2026-07-08,
+     later entry below)**: this was NOT "regardless of listed order" as
+     first assumed -- it was purely a component-list-order bug (sheath
+     listed before vorticity); listing vorticity first resolves it
+     completely, with no architectural conflict at all. See the later
+     entry for the full mechanism and
+     `trajectory_all_physics_curved_with_sheath` for the corrected,
+     working combined run.
+  3. `diamagnetic_drift_fci` was originally ordered before
+     `electron_force_balance`/`sheath_boundary_parallel` and hit two more
+     "already used"/"already set" `ComponentScheduler` errors (reading
+     density's boundary value before `sheath_boundary_parallel` sets it;
+     writing `momentum_source` after `electron_force_balance` already
+     consumed it) -- resolved by reordering, moot once (1)/(2) removed
+     those components from this run's final component list.
+
+  With a working reference run in hand, two checks were built, per the
+  user's request to do both simultaneously:
+  - **`test_rhs_matches_hermes3_at_each_snapshot`**: feeds hermes-3's own
+    real evolved state at each of t_index=0,1,2 into bsting_rf's rhs() and
+    compares ddt(N/NV/P/Vort) against hermes-3's own ddt() diagnostics at
+    that same snapshot -- isolates RHS correctness from integrator
+    differences, so (unlike a real trajectory comparison) this CAN be held
+    to genuine machine precision. **Passes at the same ~1e-12 to 1e-18 bars
+    as `test_vorticity_curved_vs_hermes3.py` at every one of the three
+    snapshots** -- confirms the RHS stays correct as the state evolves
+    away from the initial condition, not just at t=0.
+  - **`test_integrated_trajectory_tracks_hermes3`**: starts from hermes-3's
+    t=0 state, integrates forward with bsting_rf's own diffrax integrator
+    to real times t=0.001/0.002, and compares against hermes-3's dumped
+    state there. Two real findings:
+    - `Kvaerno5` (this project's default implicit solver, matching
+      hermes-3's own BDF/Newton CVODE) tries a *dense* Newton linear solve
+      by default at this problem's real size (`neq=229376`) -- confirmed
+      (not assumed) infeasible: a single step attempted a ~22TB
+      allocation. Worked around by using `Tsit5` (explicit, adaptive) for
+      this first short trajectory instead. A matrix-free/Krylov linear
+      solver for the implicit path is real follow-up work for
+      `integrate/diffrax_backend.py`, needed before Kvaerno5 is usable at
+      production grid sizes.
+    - Result with Tsit5 (rtol=1e-8, atol=1e-12, dt0 down to 1e-6):
+      density/pressure/vorticity max abs diff ~1e-9 to 1e-12 at both
+      t=0.001 and t=0.002; momentum ~6.5e-9 to 2.7e-8 (h+) and similar for
+      e (e's *relative* error looks larger, ~1e-3, only because electron
+      momentum's absolute scale is tiny -- AA_e = 1/1836). This is
+      substantially closer than the "qualitative only" bar the project
+      plan sets for integrator-vs-integrator comparisons (Kvaerno5-vs-
+      CVODE was flagged as expected to diverge more) -- a good sign for
+      RHS correctness, though only two short steps have been checked so
+      far.
+    - **GPU vs CPU, unprompted but decisive**: this same test took over
+      25 minutes on a CPU-only node without finishing (JIT-tracing/
+      compiling the full adaptive-step loop, no GPU), and 44.7 seconds on
+      a real GPU node (`srun -p gpu --gres=gpu:1`, confirmed `CudaDevice`)
+      -- the CPU run was left running per user direction ("no need to
+      kill this job... might as well keep it running, since we're on a
+      cluster") but the GPU path is what actually produced the numbers
+      above. This is the first real GPU exercise of `build_rhs` combined
+      with an actual multi-step `diffrax.diffeqsolve` (not just a single
+      RHS evaluation) -- confirms the existing GPU pipeline
+      (`bsting_rf_gpu_setup` memory, `cluster/run_gpu.sbatch`) extends
+      cleanly to genuine trajectory integration, which will matter a lot
+      once GPU speed optimization (the plan's M4 milestone) starts.
+
+- **2026-07-08 (later): Kvaerno5 fixed at production grid size; trajectory
+  check extended to 10 steps**: per user direction to explain and fix the
+  Kvaerno5 dense-solve limitation flagged above while also testing longer
+  trajectories. Root cause confirmed precisely: `Kvaerno5`'s Newton
+  iteration goes through diffrax's default `root_finder`, `VeryChord`,
+  which uses `lineax.AutoLinearSolver` for the per-iteration linear solve
+  -- that picks a *dense* direct solve, materializing and factorizing the
+  full `neq x neq` Jacobian (`neq=258048` here), which is what actually
+  attempted the ~22TB allocation. Not a bsting_rf physics bug -- purely
+  the wrong linear-algebra strategy for a state this large (hermes-3's own
+  SUNDIALS CVODE never forms a dense Jacobian either, for the same
+  reason). Fixed in `integrate/diffrax_backend.py`: `Kvaerno5` is now
+  built with `root_finder=optimistix.Newton(..., linear_solver=
+  lineax.GMRES(...))` -- GMRES only ever needs Jacobian-vector products,
+  available matrix-free via autodiff, so the Jacobian is never
+  materialized. One real wrinkle along the way: `VeryChord` (diffrax's
+  default root_finder) caches the Jacobian/linear-solver state across
+  Newton iterations as a "chord" optimization, but that cached state isn't
+  a valid pytree when the linear solver is GMRES in this diffrax 0.7.2 /
+  lineax 0.1.1 pairing -- raised a `TypeError` on a tiny 8x4x8 test grid
+  (`tests/unit/test_integrate_plumbing.py`), caught before it ever reached
+  the real grid. Switched to `optimistix.Newton` as the root finder
+  instead, which recomputes the matrix-free Jacobian-vector product each
+  iteration rather than caching it -- passes on both the small grid and
+  the real production grid.
+
+  Verified at full problem size on a GPU node (`neq=258048`): a second,
+  unrelated OOM appeared after the GMRES fix -- a SLURM `srun` host-memory
+  cgroup limit (default 7.5GB) hit at ~7.6GB actual usage. A mundane
+  resource request, not an algorithmic wall (unlike the dense-solve
+  ~22TB attempt, which is infeasible on any hardware) -- fixed with
+  `--mem=32G`.
+
+  With Kvaerno5 now usable, extended the multi-step trajectory check from
+  2 to 10 real hermes-3 output steps (`tests/validation_runs/
+  trajectory_all_physics_curved_longer`, t=0..0.01, otherwise identical
+  BOUT.inp) and its parity test
+  (`tests/parity/test_trajectory_all_physics_curved_longer.py`):
+  - **RHS-only check, all 11 snapshots**: still genuine machine precision
+    (same ~1e-13/1e-12 bars), confirming RHS correctness doesn't decay
+    running 5x further from the initial condition.
+  - **Integrated-trajectory check, now via the fixed Kvaerno5+GMRES
+    instead of the short run's Tsit5 workaround**: max abs diff grows
+    smoothly and monotonically from ~1e-9 (t=0.001) to ~1e-7 (t=0.01) for
+    density/pressure/vorticity, and ~1e-8 to ~1e-6 for momentum --
+    consistent with the expected slow divergence of two independent
+    adaptive integrators (bsting_rf's GMRES-Newton Kvaerno5 vs hermes-3's
+    BDF-Newton CVODE), not a blowup or a growing-error red flag.
+    `e.momentum`'s *relative* error spikes as high as ~44% at some steps
+    purely because `e.momentum` itself crosses near-zero at those times;
+    its absolute error stays ~1e-7, negligible next to every other field.
+    Whole 10-step trajectory: 81s wall time on GPU (JIT compile + all 10
+    steps).
+
+  This closes out the Kvaerno5/matrix-free-linear-solver follow-up noted
+  in the entry above. Remaining follow-up, unrelated to this fix: add
+  `sheath_boundary_parallel` back into the combined run once its
+  `vorticity`-ordering conflict is resolved.
+
+- **2026-07-08 (even later): sheath_boundary_parallel/vorticity "conflict"
+  was a component-order bug, not an incompatibility**: per user direction
+  to investigate the ordering conflict left open above, rather than assume
+  it's architectural. Read `include/component.hxx` (hermes-3's write-once
+  Options tracking: `set()`/`setBoundary()`/`setCheck()`, which mark/check
+  `"final"` and `"final-domain"` attributes on an `Options` node) alongside
+  `vorticity.cxx` and `sheath_boundary_parallel.cxx` line by line:
+  - `Vorticity::transform()` (vorticity.cxx:713) calls plain `set()` on
+    `fields["phi"]` -- `set()` only *checks* prior finality via
+    `setCheck()`; it doesn't mark anything final itself.
+  - `SheathBoundaryParallel::transform()` reads phi via
+    `IS_SET_NOBOUNDARY`/`getNoBoundary` (sheath_boundary_parallel.cxx:132,
+    341), which marks only `"final-domain"`, then calls `setBoundary(phi)`
+    (line 345), which only checks `"final"` (not `"final-domain"`) --
+    unaffected by that marking.
+  - `Vorticity::finally()` (vorticity.cxx:720) is the *only* call that
+    marks BOTH attributes, via a plain `get<Field3D>()` -- but
+    `ComponentScheduler::transform()` runs every component's `transform()`
+    before any `finally()` (confirmed in `component_scheduler.cxx`), so
+    this always happens strictly after sheath's `setBoundary()` call, no
+    matter the listed order between the two components.
+  - Conclusion: listing `vorticity` **before** `sheath_boundary_parallel`
+    should avoid the conflict entirely. The original failure ("Setting
+    value of phi but it has already been used in
+    sheath_boundary_parallel.cxx:341") makes sense as the *reverse* order:
+    sheath's `IS_SET_NOBOUNDARY` read marks `"final-domain"` first, then
+    vorticity's plain `set()` throws, since `setCheck()` checks BOTH
+    attributes.
+
+  Verified empirically, not just re-derived from source: reordered to
+  `h+, e, collisions, vorticity, sheath_boundary_parallel,
+  diamagnetic_drift_fci` (`diamagnetic_drift_fci` still needs to come
+  *after* sheath -- already established separately: it reads species
+  density via `IS_SET`/`GET_VALUE`, marking both attributes, which would
+  block sheath's later `setBoundary(density)` if reversed) and reran the
+  full combined-physics reference on
+  `tests/validation_runs/trajectory_all_physics_curved_with_sheath`
+  (10 steps, t=0..0.01). Runs cleanly, no `ComponentScheduler` errors.
+
+  A first pass at checking the dump showed an alarming `ddt(Vort)` value
+  of ~9e11 at an x=0 guard cell, at t=0 only. Initially characterized
+  (wrongly, hand-wavily) as "the same kind of guard-cell artifact" as a
+  ~6.5e11 value in the sheath-free `trajectory_all_physics_curved_longer`
+  run -- **the user correctly pushed back**: "if it isn't present in
+  hermes-3, it shouldn't show up here" -- prompting an actual
+  investigation instead of an assumption.
+
+  Root cause, found by instrumenting hermes-3's own `Vorticity::transform`/
+  `finally` directly (printing `ddt(Vort)` after each additive term, at the
+  exact blown-up grid index, gated to the first RHS call; reverted after,
+  `git diff` confirmed clean) -- **confirmed genuinely uninitialized
+  memory, not a computed value of any kind**:
+  - The blow-up traced to exactly one term: the diamagnetic bracket,
+    `bracket(logB, P, BRACKET_ARAKAWA)` (vorticity.cxx:670). The parallel
+    current term (`Div_par(jpar)`), also instrumented, was confirmed
+    well-behaved at the same points (`J`/`g_22` there are themselves huge,
+    ~1e11, but cancel cleanly in `Div_par`'s `sqrt(g_22)*Grad_par(f*J/
+    sqrt(g_22))/J` form).
+  - `bracket(..., BRACKET_ARAKAWA)`'s result field is allocated via
+    `emptyFrom()` (BOUT-dev `include/bout/field.hxx:186`), documented
+    verbatim as "a data array that is allocated but not initialised".
+  - Its Arakawa-scheme kernel (BOUT-dev `src/mesh/difops.cxx:1012`,
+    `BOUT_FOR(j2D, result.getRegion2D("RGN_NOBNDRY"))`) only ever writes
+    the non-boundary region -- guard cells are never touched.
+  - `vorticity.cxx` adds this straight into `ddt(Vort)` with no masking,
+    so whatever bit pattern was already sitting in that memory slot is
+    what gets dumped. Only visible at t=0 because that's the first time
+    in the process's lifetime this exact `Field3D` shape is allocated
+    (a "cold" memory page); later RHS calls reuse a recycled buffer
+    holding smaller, smoothly-varying leftovers from other legitimate
+    computations, not because anything becomes more "correct".
+
+  This *is* genuinely present in hermes-3 -- confirmed by reading
+  `ddt(Vort)` out of hermes-3's own C++ object directly, not via the
+  dumped NetCDF -- but it is uninitialized memory, not a computed
+  diagnostic value in any physical sense. hermes-3 itself defines no
+  answer for `ddt(Vort)` at these guard cells (its own kernel explicitly
+  skips them), so there is nothing there for bsting_rf to reproduce, and
+  excluding them via `mask` is the only correct comparison, not a
+  convenient dodge. At the masked interior, `ddt(Vort)` at t=0 is
+  bit-identical between the sheath and no-sheath runs (same initial
+  condition, unaffected by a component that only touches boundaries),
+  confirming `sheath_boundary_parallel`'s real physical effect stays
+  confined to the boundary-adjacent region, exactly as expected -- never
+  a real physics conflict with vorticity.
+
+  Both trajectory checks pass on this new run
+  (`tests/parity/test_trajectory_all_physics_curved_with_sheath.py`):
+  - RHS-only, all 11 snapshots: genuine machine precision, same bars as
+    every other snapshot check.
+  - Integrated trajectory (Kvaerno5+GMRES), 10 steps: max abs diff grows
+    smoothly from ~1e-8/1e-11 (t=0.001) to ~1e-5/1e-9 (t=0.01) -- somewhat
+    larger than the sheath-free run's ~1e-9 to ~1e-7 (sheath boundary
+    conditions add extra numerical stiffness the two independent
+    integrators handle slightly differently near the boundary) but still
+    far below the sanity bound and tiny relative to field magnitudes.
+    84.89s wall time on GPU.
+
+  This closes out the sheath_boundary_parallel follow-up. This combined
+  run (collisions + diamagnetic drift + anomalous diffusion + vorticity +
+  sheath boundary) is now the most complete real-hermes-3 reference this
+  project has validated against.
+
+- **2026-07-07 (vorticity verified on a real curved grid; two genuine bugs
+  found and fixed)**: per user direction ("we have no comprehensive tests
+  that include vorticity on a curved geometry... let's verify"), built
+  `tests/validation_runs/vorticity_curved` (fci-example-1's W7-X grid,
+  `components = h+, e, vorticity`, every real default vorticity term on)
+  and its parity test. Found and fixed the G1/G3 Christoffel-term
+  normalization bug (documented in `grid/geometry.py::normalize_geometry`)
+  and replaced the GMRES-per-call Laplacian solve with a one-time dense
+  per-y-plane factorization (`operators/laplacian.py::
+  factorize_laplacian_per_plane`) — both already reflected in this file's
+  earlier entries and `grid/geometry.py`'s own docstring. The remaining,
+  much harder problem: pressure's `ddt(P)` disagreed with hermes-3 by
+  ~2.5e-3 absolute (dominant relative to its own ~8e-4 scale), worst near
+  the x-boundaries, present but nonzero even at the domain center. Two
+  independent, genuine bugs were compounding here, both invisible on every
+  flat-grid test in this project used until now:
+  1. **`operators/perpendicular.py::bracket_std`**: this project's port of
+     BOUT-dev's `bracket()` default case (`BRACKET_STD`) used a plain
+     central difference to combine the metric-derived velocity with the
+     second field's gradient. Reading BOUT-dev source
+     (`deriv_store.hxx`/`index_derivs.cxx`) directly found this is wrong:
+     `b0xGrad_dot_Grad`'s `VDDX`/`VDDZ` calls default to method `"U1"` --
+     first-order upwind (`vc>=0 ? vc*(f.c-f.m) : vc*(f.p-f.c)`), a
+     direction-dependent *one-sided* difference, not a central one. Fixed
+     `bracket_std` to replicate this exactly (the upwind branch selection
+     depends only on the sign of the first field's own derivative, which
+     is still a plain central difference via `DDX`/`DDZ`'s own default
+     `"C2"` method -- only the *combination* step was wrong). Verified
+     directly against hermes-3's own internal `bracket(logB,phi)` value
+     via C++ instrumentation at multiple points on multiple y-planes,
+     including a large-magnitude (~1.775e-3) near-x-boundary one: matches
+     to ~1e-5 relative. On a flat/straight-slab grid `logB` is ~constant,
+     making this whole term (and thus this bug) negligible regardless of
+     which difference scheme is used -- why it was invisible until now.
+  2. **`physics/vorticity.py::diamagnetic_energy_source`** (the deeper,
+     more interesting bug): even with (1) fixed, the array-wide pressure
+     residual barely changed. An initial diagnosis wrongly blamed
+     `ComponentScheduler` ordering (theorizing that `Vorticity::finally()`,
+     listed last in `components = h+, e, vorticity`, writes
+     `species["energy_source"]` too late for `EvolvePressure::finally()`
+     to read it) -- **this was wrong**, caught by direct user challenge
+     ("did you not replicate hermes-3 two pass method for updating
+     quantities?"). Verified the real mechanism instead, via a
+     `DEBUG_CALL_COUNT` probe in `hermes-3.cxx::Hermes::rhs()` plus
+     write/read prints in `vorticity.cxx`/`evolve_pressure.cxx`:
+     `ComponentScheduler::transform()` runs two fully separate loops --
+     *every* component's `transform()`, then *every* component's
+     `finally()` -- and the diamagnetic `energy_source` write lives inside
+     `Vorticity::transform()`, not `finally()`, so it is always visible to
+     species' `finally()` reads within the same `rhs()` call, regardless
+     of listed order. The real bug: BOUT-dev's `bracket(f, g)` (default
+     `BRACKET_STD` case) already returns `bracket_factor * bracket_std(f,
+     g)` internally, but hermes-3's own source line is `P * 2.0 *
+     bracket(logB, phi) * bracket_factor` -- an *explicit* second
+     multiplication -- so the real total scaling is `bracket_factor**2`,
+     not `bracket_factor`. This project's Python only applied
+     `bracket_factor` once, making the term ~1/bracket_factor (~1e7x, at
+     the grid point checked) too large. Fixed by squaring it; verified the
+     resulting `energy_source` value against hermes-3's own internal value
+     to 5 significant figures.
+  With both fixes, `h+`/`e` pressure's max abs diff dropped from ~2.5e-3
+  to genuine machine precision (~1e-15 to 1e-18 relative) -- density and
+  momentum were already there. Test tolerances tightened accordingly
+  (`tests/parity/test_vorticity_curved_vs_hermes3.py`).
+
+  A **third, independent bug**, in `physics/vorticity.py::
+  parallel_current_vort_source`, was found afterward: `ddt(Vort)` itself
+  still disagreed with hermes-3 at ~1.2e-6 relative (2.2e-9 absolute,
+  525/29133 masked points over 1e-6 relative) even with density, momentum,
+  and pressure all at machine precision -- per the user's explicit
+  standard ("1e-9 is not machine precision... verified they give the same
+  output to machine precision"), this was not acceptable and was tracked
+  down by direct, systematic cross-checking of every relevant C++ function
+  (`fci.cxx`, `hermite_spline_xz.cxx`, `evolve_density.cxx`,
+  `evolve_momentum.cxx`) rather than assumption. Root cause: hermes-3's
+  real `species["momentum"]` (what `Vorticity::finally()` actually reads
+  to build `jpar = sum (Z/A)*NV`) is *not* the solver's raw evolved NV --
+  `EvolveMomentum::transform()` reconstructs `NV = AA * N * V` (line
+  ~140), where `N` is the *already density-floored* state density
+  (`evolve_density.cxx`: `set(species["density"], floor(N, 0.0))`) and `V
+  = NV_solver / (AA*Nlim)`. Crucially, BOUT-dev's `floor(f, 0.0)`
+  (`field.hxx`) floors a field's *own already-FCI-interpolated parallel
+  slices* directly (`result.ydown(i)[d] < f -> f`) -- it does not
+  re-interpolate an already-floored centre field, and interpolation does
+  not commute with flooring/multiplication in general. Confirmed by
+  instrumenting `evolve_density.cxx`/`evolve_momentum.cxx` at the worst
+  grid point: the *raw* FCI-interpolated `N.ydown()` was `-1.012...` (an
+  ordinary Hermite-spline undershoot near low density, nothing pathological),
+  clipped to exactly `0.0` by `floor()`, then propagated through `NV =
+  AA*N*V`'s parallel-slice product (BOUT-dev's `Field3D operator*`
+  computes `result.ydown(i) = lhs.ydown(i) * rhs.ydown(i)` whenever both
+  operands have slices) to give `NV.ydown()` *exactly* `0.0` -- which the
+  previous implementation (FCI-interpolating the raw solver NV directly)
+  did not reproduce. Fixed by reconstructing `jpar`'s parallel slices the
+  same way hermes-3 does: `floor(interpolate(N), 0.0) * interpolate(V)`
+  per species, rather than `interpolate(N*V)` directly. `ddt(Vort)` now
+  matches at ~1.4e-17 absolute / ~1.7e-11 relative (0 of 29133 masked
+  points exceeding 1e-10 relative) -- genuine machine precision. All four
+  tolerances in `test_vorticity_curved_vs_hermes3.py` tightened to
+  1e-12/1e-13 accordingly (from the earlier 1e-7/1e-8, which had been
+  masking this ~1e-6 residual).
+
+  Both wrong-then-right diagnoses above share a lesson worth remembering:
+  a discrepancy that looks like a **cross-component ordering** issue (data
+  "computed but not read") is more likely, in this codebase's real
+  component set, to be a **parallel-slice reconstruction** issue --
+  hermes-3 frequently rebuilds a state field as an arithmetic expression
+  of *other* already-communicated fields (`NV = AA*N*V`, `Sp`'s pressure
+  terms, etc.), and BOUT-dev's Field3D arithmetic operators only propagate
+  parallel slices when *every* operand already has them, computed
+  elementwise per-slice -- which does not commute with flooring or with
+  interpolating the reconstructed field directly. Check
+  `component_scheduler.cxx`'s actual two-pass order with a call-counter
+  probe before assuming an ordering bug; check whether a state field is a
+  raw solver variable vs. a `transform()`-reconstructed expression before
+  assuming a formula bug.
 
 - **2026-07-06 (target recycling)**: per user direction, ported
   `recycling_fci.cxx`'s target-recycling branch only -- see the Neutrals

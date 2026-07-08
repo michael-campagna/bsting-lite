@@ -65,6 +65,14 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
         energy_source heating) contributions -- both need
         collision_frequency, so must run after collisions.
         (``_apply_electron_viscosity``, ``_apply_ion_viscosity``)
+    5c-2. thermal_conduction (gated per-species by
+        ``SpeciesConfig.thermal_conduction``, matching
+        ``anomalous_diffusion_3d``'s per-species-not-RunConfig-level
+        gating): parallel heat conduction, ``kappa_par = kappa_coefficient *
+        Pfloor * tau / AA`` from ``collision_frequency`` (must run after
+        collisions); stored into ``working[name]["kappa_par"]`` for
+        ``_finally_pass`` to hand to ``evolve_pressure``.
+        (``_apply_thermal_conduction``)
     5d. ionisation / recombination / charge_exchange (gated by
         ``config.include_{ionisation,recombination,charge_exchange}``):
         AMJUEL/Amjuel atomic reaction rates for every (neutral, ion)
@@ -92,14 +100,6 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
 Pass 2 ("finally"), also in species order: evolve_density/momentum/pressure
 compute the actual ddt(N)/ddt(NV)/ddt(P) using everything accumulated in
 pass 1. (``_finally_pass``)
-
-Not yet wired: thermal_conduction's kappa_par is not derived from the
-collisions pass's frequencies here (this project's collide()-based collision
-frequencies have not been validated end-to-end feeding kappa_par -- every
-config with thermal_conduction=true validated so far fed kappa_par in
-directly from a reference run's own diagnostic). ``SpeciesConfig.
-thermal_conduction`` is accepted but currently has no effect; wiring it
-properly is a follow-up once that specific combination is validated.
 """
 
 from __future__ import annotations
@@ -157,6 +157,7 @@ from bsting_rf.physics.vorticity import (
     solve_phi,
 )
 from bsting_rf.physics.zero_current import zero_current_velocity
+from bsting_rf.operators.laplacian import build_laplacian_coeffs, factorize_laplacian_per_plane
 
 RHS = Callable[[float, State, Any], State]
 
@@ -283,7 +284,20 @@ def _apply_vorticity_diamagnetic(
     """Vorticity's own diamagnetic term (distinct from
     ``_apply_diamagnetic_drift`` -- see physics/vorticity.py's module
     docstring): adds each charged species' energy_source correction, and
-    returns the sum of ``DivJdia_species`` (needed for ddt(Vort))."""
+    returns the sum of ``DivJdia_species`` (needed for ddt(Vort)).
+
+    Confirmed via ``component_scheduler.cxx`` (every component's
+    ``transform()`` runs, for all components, before any component's
+    ``finally()`` runs) plus a direct C++ call-counter probe on both the
+    write (``vorticity.cxx``, inside ``Vorticity::transform()``) and read
+    (``evolve_pressure.cxx``'s ``EvolvePressure::finally()``) sides that
+    this contribution genuinely *is* visible to species pressure within
+    the same ``rhs()`` call, for every component order used in this
+    project -- an earlier version of this docstring wrongly blamed
+    ComponentScheduler ordering for a discrepancy that was actually a
+    missing ``bracket_factor`` in ``diamagnetic_energy_source`` itself
+    (see that function's own docstring for the real bug and its fix).
+    """
     total_divjdia = 0.0
     for sp in config.species_config:
         if sp.charge == 0.0:
@@ -307,12 +321,12 @@ def _compute_ddt_vorticity(
     divjdia_total: jnp.ndarray,
 ) -> jnp.ndarray:
     ddt_vort = divjdia_total + exb_advection_vort(Vort, phi, geometry)
-    charges_and_nv_over_aa = [
-        (sp.charge, working[sp.name]["NV"] / sp.AA)
+    charges_N_V = [
+        (sp.charge, working[sp.name]["N"], working[sp.name]["V"])
         for sp in config.species_config
         if sp.charge != 0.0
     ]
-    ddt_vort = ddt_vort + parallel_current_vort_source(charges_and_nv_over_aa, geometry, transform)
+    ddt_vort = ddt_vort + parallel_current_vort_source(charges_N_V, geometry, transform)
     return ddt_vort
 
 
@@ -529,6 +543,70 @@ def _apply_ion_viscosity(
         )
         w["momentum_source"] = w["momentum_source"] + mom
         w["energy_source"] = w["energy_source"] + en
+
+
+_KAPPA_COEFFICIENT_ELECTRON = 3.16 / (2.0 ** 0.5)
+_KAPPA_COEFFICIENT_NEUTRAL = 2.5
+_KAPPA_COEFFICIENT_ION = 3.9
+
+
+def _default_kappa_coefficient(sp) -> float:
+    """evolve_pressure.cxx's ``identifySpeciesType(name)``-dispatched
+    ``default_kappa`` (hermes_utils.hxx:33-42, evolve_pressure.cxx:191-210):
+    ``name=="e"`` -> electron; ``name=="i"`` or name contains ``"+"`` ->
+    ion; else -> neutral. This project doesn't dispatch by name string
+    anywhere else, so this uses the equivalent partition already used
+    throughout this module (electrons/ions/neutrals lists above)."""
+    if sp.is_electron:
+        return _KAPPA_COEFFICIENT_ELECTRON
+    if sp.charge == 0.0:
+        return _KAPPA_COEFFICIENT_NEUTRAL
+    return _KAPPA_COEFFICIENT_ION
+
+
+def _apply_thermal_conduction(
+    working: Working, config: RunConfig, transform: FCITransform
+) -> None:
+    """evolve_pressure.cxx's parallel heat conduction
+    (``thermal_conduction=true``): ``kappa_par = kappa_coefficient * Pfloor *
+    tau / AA``, ``tau = 1/collision_frequency`` -- stored into
+    ``working[name]["kappa_par"]`` for ``_finally_pass`` to hand to
+    ``evolve_pressure``. Must run after ``_apply_collisions`` (needs
+    ``collision_frequency``), same ordering constraint as the viscosity
+    terms.
+
+    Unlike ``ion_viscosity.py``'s ``eta/Bxy`` (which needs separately-
+    interpolated-factor overrides, since ``Bxy`` carries real, meaningful
+    precomputed parallel slices that must not be rederived), ``kappa_par``
+    here is combined *naively* -- ``collision_frequency`` (and hence
+    ``tau``) is a fresh temporary built by ``_apply_collisions`` this same
+    ``rhs()`` call, with no precomputed parallel slices of its own to
+    propagate; hermes-3's own ``kappa_par.yup()`` is therefore a fresh,
+    on-demand FCI interpolation of the *combined* ``kappa_par`` field, not
+    a combination of independently-meaningful pre-sliced factors. Confirmed
+    via direct hermes-3 instrumentation (comparing candidate interpolation
+    strategies against hermes-3's own ``kappa_par.yup()``/``.ydown()`` at a
+    real grid point): the naive combined-field interpolation matched
+    exactly (to the last printed digit); separately interpolating
+    Pfloor/tau first (the ion_viscosity-style fix, tried first here on the
+    assumption it would generalize) did not.
+
+    **Not ported**: the ``kappa_limit_alpha`` flux limiter (defaults to
+    ``-1.0`` = off in the real C++, matching every real FCI/stellarator
+    example) and the ``Apar_flutter`` magnetic-flutter correction (inert
+    without ``Apar``, not in this project's scope yet).
+    """
+    for sp in config.species_config:
+        if not sp.thermal_conduction:
+            continue
+        w = working[sp.name]
+        kappa_coefficient = (
+            sp.kappa_coefficient if sp.kappa_coefficient is not None
+            else _default_kappa_coefficient(sp)
+        )
+        Pfloor = jnp.maximum(w["P"], 0.0)
+        tau = 1.0 / jnp.maximum(w["collision_frequency"], 1e-10)
+        w["kappa_par"] = kappa_coefficient * Pfloor * tau / sp.AA
 
 
 def _neutral_ion_pairs(config: RunConfig) -> list[tuple]:
@@ -775,6 +853,8 @@ def _finally_pass(
         if sp.evolve_pressure:
             entry["pressure"] = evolve_pressure(
                 N, w["P"], V, sp.AA, geometry, transform, fv_geometry,
+                kappa_par=w.get("kappa_par"), kappa_par_up=w.get("kappa_par_up"),
+                kappa_par_down=w.get("kappa_par_down"),
                 wave_speed=species_wave_speed, source=w["pressure_source"], energy_source=w["energy_source"],
                 density_floor=sp.density_floor, dissipative=sp.dissipative,
             )
@@ -819,6 +899,18 @@ def build_rhs(
     rhs(t, state, args). See module docstring for the exact two-pass
     ordering this composes."""
 
+    # The vorticity Laplacian invert's operator depends only on static
+    # geometry/vorticity_average_atomic_mass, never on the evolving state
+    # -- so it's factored once here (closed over, same pattern as
+    # geometry/fv_geometry themselves) rather than re-solved from scratch
+    # every rhs() call. See physics/vorticity.py::solve_phi and
+    # operators/laplacian.py::factorize_laplacian_per_plane's docstrings.
+    vort_factorization = None
+    if config.include_vorticity:
+        C = config.vorticity_average_atomic_mass / geometry.Bxy**2
+        vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
+        vort_factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
+
     def rhs(t: float, state: State, args: Any) -> State:
         state = _apply_x_boundary_conditions(state, config, geometry)
         working = _build_working_species(state, config)
@@ -838,7 +930,12 @@ def build_rhs(
                 ],
                 config.vorticity_average_atomic_mass,
             )
-            phi = solve_phi(Vort, pih, geometry, config.vorticity_average_atomic_mass)
+            phi = solve_phi(
+                Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                factorization=vort_factorization,
+                tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
+                restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
+            )
             _apply_exb_drift(working, config, geometry, transform, phi)
         elif config.drift.enable_exb_drift:
             phi = state["fields"]["phi"]
@@ -854,6 +951,7 @@ def build_rhs(
             _apply_electron_viscosity(working, config, geometry, transform, fv_geometry)
         if config.include_ion_viscosity:
             _apply_ion_viscosity(working, config, geometry, transform, fv_geometry)
+        _apply_thermal_conduction(working, config, transform)
         if config.include_ionisation:
             _apply_ionisation(working, config)
         if config.include_recombination:

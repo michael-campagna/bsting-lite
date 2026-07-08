@@ -40,11 +40,28 @@ complexity trade-off to justify diverging from upstream's own validated
 choice.
 
 ``kappa_par`` (parallel heat conduction coefficient) is a plain external
-input, not computed from collision physics here -- hermes-3 derives it from
-a collision frequency (``collisions`` component, not yet ported); until
-then, callers either omit it (thermal_conduction=false) or supply a
-precomputed field (e.g. read from a reference run's own diagnostic, for
-validation purposes).
+input; ``physics/rhs.py::_apply_thermal_conduction`` computes it from
+``collision_frequency`` (``kappa_coefficient * Pfloor * tau / AA``).
+
+``kappa_par_up``/``kappa_par_down`` exist as a general override mechanism,
+the same shape as ``ion_viscosity.py``'s ``div_par_k_grad_par_mod`` calls
+(needed there because ``eta/Bxy`` combines a fresh temporary with ``Bxy``,
+a geometry field that carries real, meaningful precomputed parallel
+slices that must not be rederived). **``kappa_par`` from collision physics
+does NOT need this override** -- confirmed via direct hermes-3
+instrumentation (comparing candidate interpolation strategies against
+hermes-3's own ``kappa_par.yup()``/``.ydown()`` at a real grid point on a
+genuinely curved grid): ``collision_frequency`` (and hence ``tau``) is
+itself a fresh temporary with no precomputed parallel slices of its own,
+so hermes-3's ``kappa_par.yup()`` is a plain, on-demand FCI interpolation
+of the whole *combined* field -- exactly this function's naive fallback
+when no override is given. Separately interpolating Pfloor/tau first (the
+ion_viscosity-style fix, tried first here on the assumption it would
+generalize) measurably did NOT match. Left as an override mechanism
+(rather than removed) in case a future caller genuinely needs it, the way
+``test_evolve_pressure_conduction_vs_hermes3.py``'s existing call site
+(reading ``kappa_par`` directly off a hermes-3 dump, already carrying
+whatever slices hermes-3 itself gave it) doesn't.
 """
 
 from __future__ import annotations
@@ -66,6 +83,8 @@ def evolve_pressure(
     transform: FCITransform,
     fv_geometry: FVGeometry,
     kappa_par: jnp.ndarray | None = None,
+    kappa_par_up: jnp.ndarray | None = None,
+    kappa_par_down: jnp.ndarray | None = None,
     wave_speed: jnp.ndarray | None = None,
     source: jnp.ndarray | float = 0.0,
     energy_source: jnp.ndarray | float = 0.0,
@@ -105,6 +124,7 @@ def evolve_pressure(
     if kappa_par is not None:
         conduction, _ = div_par_k_grad_par_mod(
             kappa_par, T, geometry.dy, transform, fv_geometry, bndry_flux=False,
+            k_up=kappa_par_up, k_down=kappa_par_down,
         )
         ddt_P += (2.0 / 3.0) * conduction
 

@@ -277,3 +277,56 @@ def arakawa_bracket(f: jnp.ndarray, g: jnp.ndarray, dx: jnp.ndarray, dz: jnp.nda
     )
 
     return (Jpp + Jpx + Jxp) / (12.0 * dx * dz)
+
+
+def bracket_std(f: jnp.ndarray, g: jnp.ndarray, dx: jnp.ndarray, dz: jnp.ndarray) -> jnp.ndarray:
+    """The plain (non-Arakawa) Poisson bracket {f, g}, ported from
+    BOUT-dev's ``difops.cxx::bracket()`` *default* case (``BRACKET_STD`` --
+    what ``bracket(f, g)`` resolves to when no ``BRACKET_METHOD`` is passed
+    at all): ``b0xGrad_dot_Grad(f, g) / Bxy``.
+
+    Found 2026-07-06: ``vorticity.cxx``'s diamagnetic energy_source term
+    (``physics/vorticity.py::diamagnetic_energy_source``) calls hermes-3's
+    ``bracket(logB, phi)`` with *no* explicit method argument, unlike the
+    adjacent ``DivJdia_species`` term which explicitly requests
+    ``BRACKET_ARAKAWA`` -- so the two terms use genuinely different
+    discretizations.
+
+    ``b0xGrad_dot_Grad(f, g)``, for FCI's g12=g23=0 convention, is
+    ``VDDX(vx, g) + VDDZ(vz, g)``, where
+    ``vx = g_22*df/dz``, ``vz = -g_22*df/dx`` (both plain *central*
+    differences -- ``DDX``/``DDZ``'s default method is ``"C2"``), combined
+    with ``g``'s own derivative via ``VDDX(vx, g)``/``VDDZ(vz, g)`` -- and
+    *not* via a plain central difference. ``VDDX``/``VDDZ``'s default
+    method is ``"U1"``, first-order upwind (``deriv_store.hxx``:
+    ``{DERIV::Upwind, "U1"}`` -- confirmed by reading
+    ``index_derivs.cxx::VDDX_U1``: ``vc>=0 ? vc*(f.c-f.m) : vc*(f.p-f.c)``,
+    a direction-dependent *one-sided* difference, not
+    ``vc*0.5*(f.p-f.m)``). An earlier version of this function used a plain
+    central difference for this combination -- matched hermes-3 well in the
+    deep interior (where truncation error is small regardless of scheme)
+    but left a systematic, boundary-localized residual (worse near the
+    x-boundaries, where this grid's spacing is coarser -- consistent with
+    first-order-vs-second-order truncation error, not a remaining formula
+    bug) that a central-vs-upwind cancellation-correlation check ruled out
+    as being caused by floating-point noise. Switching to the real upwind
+    combination below matches hermes-3's own internal ``bracket(logB,phi)``
+    value to ~1e-4 relative at both a deep-interior and a near-boundary
+    point (residual consistent with ordinary cross-call floating-point
+    noise) -- see PARITY.md's 2026-07-07 entry.
+
+    Since ``vx``/``vz`` are both proportional to the same (always-positive)
+    ``g_22``, the upwind branch selection depends only on the *sign* of
+    ``df/dz``/``-df/dx`` -- so ``g_22`` still factors out of this function
+    exactly as it did under the old central-difference version, and the
+    caller's separate ``bracket_factor`` multiplication is unchanged.
+    """
+    df_dx = (_shift_x_up(f) - _shift_x_down(f)) / (2.0 * dx)
+    df_dz = (_roll_z_up(f) - _roll_z_down(f)) / (2.0 * dz)
+
+    g_xp, g_xm = _shift_x_up(g), _shift_x_down(g)
+    g_zp, g_zm = _roll_z_up(g), _roll_z_down(g)
+    dg_dx_upwind = jnp.where(df_dz >= 0.0, g - g_xm, g_xp - g) / dx
+    dg_dz_upwind = jnp.where(df_dx <= 0.0, g - g_zm, g_zp - g) / dz
+
+    return df_dz * dg_dx_upwind - df_dx * dg_dz_upwind
