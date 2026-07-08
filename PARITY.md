@@ -205,6 +205,34 @@ variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
 
+- **2026-07-08 (correction): the "confirmed FieldFactory product bug" was
+  a misdiagnosis, not a real hermes-3 bug**: several archived BOUT.inp
+  files (`diamagnetic_drift_ny16`, `anomalous_diffusion_3d_ny16`,
+  `exb_drift_ny32`, others) carry a comment claiming a "confirmed
+  FieldFactory bug where a product of x/z-varying trig terms evaluates to
+  exactly 0 everywhere," and work around it by using sums instead.
+  Investigated while scoping the BOUT.inp loader's expression parser
+  (which needs to know whether this is real hermes-3 behavior to
+  replicate). It is not: reproduced the exact failing expression
+  (`sin(0.9*x)*sin(2.0*z)`-style) on the exact archived grid file those
+  tests used (`diamagnetic_drift_ny16`'s
+  `MMS_straight_slab_8_32_4_True.fci.grid.nc`, `nz=4`) via a real
+  hermes-3 run, and found the real cause: on that specific 4-point
+  z-grid, `z = 2*pi*k/4 = k*pi/2` for `k=0..3`, so
+  `sin(2.0*z) = sin(k*pi) = 0` (to floating-point epsilon) at *every*
+  grid point, for any integer `k` -- a numerical aliasing artifact of
+  that one coefficient choice (`2.0`) on that one coarse grid, unrelated
+  to multiplication vs addition. Confirmed the same coefficient behaves
+  completely normally at `nz=8/16/128`, and that a genuine product
+  expression (`sin(0.9*x)*cos(z)`) evaluates correctly (nonzero, properly
+  varying) on the real curved production grid (`fci-example-1`,
+  `nz=128`). The archived BOUT.inp files themselves are left unmodified
+  (permanent historical record, per the record-keeping convention --
+  their sum-form workaround is harmless, just unnecessary), but
+  `config/expressions.py` (the new BOUT.inp loader's expression parser)
+  does *not* special-case products in any way, since there is nothing to
+  replicate.
+
 - **2026-07-08 (later still): real BOUT.inp → RunConfig loader, full
   FieldFactory fidelity**: per user direction that as more (potentially
   mutually incompatible) physics is ported, bsting_rf's input should be

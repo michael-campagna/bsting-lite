@@ -27,6 +27,7 @@ matching how every one of these is actually used in every real example.
 
 from __future__ import annotations
 
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,75 @@ from bsting_rf.physics.state import State
 
 class LoaderError(ValueError):
     pass
+
+
+class UnusedOptionWarning(UserWarning):
+    """A BOUT.inp option was present in a section the loader looked at,
+    but isn't one this port actually consumes -- "loudly ignore anything
+    we don't use" rather than silently produce a config that quietly
+    diverges from what the file says. Scoped to load-time option
+    *presence* checks (does the loader read this key at all); it does not
+    audit every physics module's own hardcoded simplifications against
+    every possible BOUT.inp option (a larger, separate task -- see each
+    physics module's own docstring, e.g. ``physics/collisions.py``'s
+    single ``include_collisions`` flag deliberately not respecting
+    hermes-3's per-pair electron_electron/electron_ion/... toggles, or
+    ``physics/vorticity.py``'s hardcoded real-C++-defaults list)."""
+
+
+# Keys the loader actually reads, per section kind. Anything else present
+# in a section the loader visits triggers UnusedOptionWarning, *except*
+# _SAFE_TO_IGNORE_KEYS (purely cosmetic/diagnostic, never affects
+# physics).
+_SAFE_TO_IGNORE_KEYS = {"diagnose", "output_ddt"}
+
+_HERMES_KNOWN_KEYS = {"components", "Tnorm", "Nnorm", "Bnorm"}
+_SPECIES_KNOWN_KEYS = {
+    "type", "charge", "AA", "thermal_conduction", "kappa_coefficient",
+    "recycle_multiplier", "recycle_energy_eV", "anomalous_D", "anomalous_chi", "anomalous_nu",
+}
+_FIELD_KNOWN_KEYS = {"function", "bndry_all", "bndry_core", "bndry_xin", "bndry_xout"}
+# phi_dissipation defaults true in real hermes-3, but PARITY.md's
+# 2026-07-06 entry confirmed (not assumed) it is a structural no-op on
+# every FCI mesh regardless of value -- unlike the other "known but
+# unused" cases here, this one is safe to treat as known/recognized
+# rather than warn about, since there is no value it could take that
+# would change bsting_rf's physics.
+_VORTICITY_KNOWN_KEYS = {"average_atomic_mass", "phi_dissipation"}
+_VORT_IC_KNOWN_KEYS = {"function"}
+# collisions.cxx's own per-pair toggles (electron_electron/electron_ion/
+# ...) are NOT individually respected -- physics/rhs.py::_apply_collisions
+# bundles them all behind one include_collisions flag (see its own
+# docstring for why) -- so every key here is "known to exist, known to be
+# ignored", not "consumed".
+_COLLISIONS_IGNORED_KEYS = {
+    "electron_electron", "electron_ion", "electron_neutral",
+    "ion_ion", "ion_neutral", "neutral_neutral", "ei_multiplier", "frictional_heating",
+}
+
+
+def _warn_unused(section: dict, section_path: str, known_keys: set[str], ignored_keys: set[str] = frozenset()) -> None:
+    for key, value in section.items():
+        if key in known_keys or key in _SAFE_TO_IGNORE_KEYS:
+            continue
+        if key in ignored_keys:
+            warnings.warn(
+                f"[{section_path}] {key}={value!r} is a real hermes-3 option this port "
+                "doesn't individually respect (see UnusedOptionWarning's own docstring)",
+                UnusedOptionWarning, stacklevel=3,
+            )
+            continue
+        if isinstance(value, dict):
+            warnings.warn(
+                f"[{section_path}:{key}] entire sub-section is not read by this loader at all "
+                "(no bsting_rf equivalent) -- every option in it is silently ignored",
+                UnusedOptionWarning, stacklevel=3,
+            )
+            continue
+        warnings.warn(
+            f"[{section_path}] {key}={value!r} is not a recognized option -- silently ignored",
+            UnusedOptionWarning, stacklevel=3,
+        )
 
 
 def _split_list(value: Any) -> list[str]:
@@ -130,16 +200,24 @@ def _build_species_config(
     if "recycle_energy_eV" in section:
         kwargs["recycle_energy_eV"] = _eval_scalar(section["recycle_energy_eV"], resolve)
 
+    # anomalous_diffusion_3d.cxx divides each of these by
+    # diffusion_norm = rho_s0^2 * Omega_ci ([m^2/s] -> normalized) before
+    # storing/using them (anomalous_diffusion_3d.cxx:17,26-29,49-58) --
+    # confirmed from source, not assumed; the raw BOUT.inp expression
+    # value is a physical diffusivity in m^2/s, not already normalized.
+    diffusion_norm = normalization.rho_s0 ** 2 * normalization.Omega_ci
     for key, field in (("anomalous_D", "anomalous_D"), ("anomalous_chi", "anomalous_chi"), ("anomalous_nu", "anomalous_nu")):
         if key in section:
-            kwargs[field] = _eval_field(section[key], x, y, z, resolve)
+            kwargs[field] = _eval_field(section[key], x, y, z, resolve) / diffusion_norm
 
     for prefix, bc_field in (("N", "density_bc"), ("NV", "momentum_bc"), ("P", "pressure_bc")):
         field_section = parsed.get(f"{prefix}{name}", {})
         bc = _build_bc_pair(field_section, make_resolver(parsed, [f"{prefix}{name}"], normalization=normalization))
         if bc is not None:
             kwargs[bc_field] = bc
+        _warn_unused(field_section, f"{prefix}{name}", _FIELD_KNOWN_KEYS)
 
+    _warn_unused(section, name, _SPECIES_KNOWN_KEYS)
     return SpeciesConfig(**kwargs)
 
 
@@ -189,7 +267,13 @@ def load_run_config(
         _build_species_config(name, parsed, normalization, x, y, z) for name in species_names
     )
 
+    _warn_unused(hermes, "hermes", _HERMES_KNOWN_KEYS)
+    if "collisions" in parsed and "include_collisions" in run_flags:
+        _warn_unused(parsed["collisions"], "collisions", set(), ignored_keys=_COLLISIONS_IGNORED_KEYS)
+
     vorticity_section = parsed.get("vorticity", {})
+    if vorticity_section:
+        _warn_unused(vorticity_section, "vorticity", _VORTICITY_KNOWN_KEYS)
     run_config = RunConfig(
         grid_file=Path(bout_inp_path),
         normalization=normalization,
@@ -234,6 +318,7 @@ def load_initial_state(
         section = parsed.get("Vort")
         if section is None or "function" not in section:
             raise LoaderError("include_vorticity is set but no [Vort] function= initial condition found")
+        _warn_unused(section, "Vort", _VORT_IC_KNOWN_KEYS)
         resolve = make_resolver(parsed, ["Vort"], normalization=run_config.normalization)
         fields["vorticity"] = _eval_field(section["function"], x, y, z, resolve)
 
