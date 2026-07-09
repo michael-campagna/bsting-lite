@@ -54,7 +54,7 @@ Status legend:
 
 | hermes-3 component | Status | Notes |
 |---|---|---|
-| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to genuine machine precision (~1e-14) **on a flat straight-slab grid only** (`tests/validation_runs/neutral_mixed_ny32`). **On a curved grid, only ever validated to a loose `< 1e-8` bound with no actual achieved number recorded** (`neutral_mixed_curved`) — unlike every other component, this floor was never root-caused/tightened (see the Bxy-guard-cell fix in the Change log, which fixed the equivalent floor for evolve_density/momentum/pressure). Real numbers now available via the combined run below: ~1e-13 absolute at t=0, growing to ~1e-10 absolute / 0.25% relative (momentum) at t=0.001 — a genuine, still-open precision gap, not just a loose historical bound. **Wired into `physics/rhs.py::build_rhs` 2026-07-09** via `SpeciesConfig.neutral_mixed` (dispatched in `_finally_pass`, replacing evolve_density/momentum/pressure for that species) — previously only ever called standalone in its own parity tests. Validated end-to-end composed with collisions/vorticity/sheath/diamagnetic-drift/reactions/recycling (`tests/validation_runs/combined_edge_physics_curved`). |
+| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to genuine machine precision (~1e-14) **on a flat straight-slab grid** (`tests/validation_runs/neutral_mixed_ny32`). **On a curved grid** (`neutral_mixed_curved`), root-caused 2026-07-09 (task #52): actual precision is ~1e-12 absolute (1.85e-12 worst case) — three orders of magnitude better than the previously-accepted, never-actually-measured `< 1e-8` bound, but not the same genuine machine precision the flat grid reaches. Evidence points to floating-point cancellation in the finite-volume perpendicular-diffusion stencil (`div_a_grad_perp_fv`, shared with `anomalous_diffusion_3d`) when the local diffusion coefficient is large (`Dnn~558` at the worst point, vs the O(1) coefficients this stencil is validated against elsewhere) — not a formula/ordering mismatch like every other curved-grid bug this project has found and fixed, though not proven via direct hermes-3 C++ instrumentation either (see `neutral_mixed_curved/metadata.json`'s `follow_up_2026_07_09` for the full investigation and why it wasn't chased further). Test tolerance tightened from `1e-8` to `5e-12` accordingly. **Wired into `physics/rhs.py::build_rhs` 2026-07-09** via `SpeciesConfig.neutral_mixed` (dispatched in `_finally_pass`, replacing evolve_density/momentum/pressure for that species) — previously only ever called standalone in its own parity tests. Validated end-to-end composed with collisions/vorticity/sheath/diamagnetic-drift/reactions/recycling (`tests/validation_runs/combined_edge_physics_curved`); that combined run's own larger ~1e-10/0.25%-relative floor is a *different*, inherited effect (compounding with collisions/reactions' own less-precise inputs), not this same intrinsic stencil floor. |
 | `neutral_boundary.cxx` | ⏸️ | Alternate neutral boundary condition |
 | `recycling.cxx`, `recycling_fci.cxx` | 🟡 | `physics/recycling.py`, wired via `SpeciesConfig.recycle_multiplier`/`recycle_energy_eV` + `config.include_target_recycling` (needs `include_sheath_boundary_parallel=True`). **Target-recycling branch only**: `RecyclingFCI::transform()` in the real C++ never actually computes `sol_recycle`/`pfr_recycle`/`neutral_pump` (declared, diagnosed, but dead code) — and no real FCI/stellarator example uses this component at all (confirmed by grepping every `examples/{fci,stellarator}/*/BOUT.inp`); the only real FCI-mode reference, `tests/integrated/1D-sheathtest-recycling-fci`, itself only sets `target_recycle`. Validated exactly (`~0.0`) against hermes-3's own `S{to}_target_recycle`/`E{to}_target_recycle` diagnostic channels (`tests/validation_runs/recycling_target_ny32`), plus a combined check that it composes correctly with `sheath_boundary_parallel` in the same `rhs()` call. |
 
@@ -207,6 +207,61 @@ Alternative boundary conditions and alternative anomalous-diffusion
 variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
+
+- **2026-07-09 (later still, task #52): neutral_mixed's curved-grid
+  precision floor investigated and characterized**: per user direction to
+  resolve this before moving to the next task list item, dug into why
+  `combined_edge_physics_curved`'s `h` (neutral_mixed) species didn't
+  reach the same machine precision as `h+`/`e`. First checked whether the
+  *isolated* `neutral_mixed_curved` validation (which the combined run's
+  gap traces back to) was itself at machine precision or just accepted
+  under a loose, never-actually-measured `< 1e-8` bound -- it was the
+  latter: actual achieved precision is ~1e-12 (1.85e-12 worst case),
+  three orders of magnitude better than the bound but not the genuine
+  ~1e-14 the same component reaches on a flat grid.
+
+  Investigated properly rather than just re-recording the number:
+  - Per-x-slice breakdown of the residual shows it's flat ~2.2e-13 for
+    x=3..23, then grows smoothly across x=24..32 (the outer third of the
+    domain) -- a smooth trend, not a spike concentrated at guard-cell-
+    adjacent points the way every previously-fixed x-boundary-
+    interpolation bug in this project has looked.
+  - Decomposed `ddt(N)` into its two additive terms
+    (`density_advection`, `density_perp`) at the worst point: both are
+    comparable in magnitude to the final answer (no top-level
+    catastrophic cancellation between them), but the relative error
+    against hermes-3's own value is ~1.1e-7 -- only ~7 significant digits
+    retained, not float64's usual ~15-16.
+  - At that same point, `Dnn` (the local perpendicular diffusion
+    coefficient neutral_mixed computes internally) is ~558 -- much larger
+    than the O(1) `anomalous_D`/`chi`/`nu` coefficients the *same* shared
+    finite-volume operator (`div_a_grad_perp_fv`, also used by
+    `anomalous_diffusion_3d`) has been validated against everywhere else
+    in this project.
+
+  Leading hypothesis, evidence-based but **not proven** via the direct
+  hermes-3 C++ side-by-side instrumentation every other confirmed bug in
+  this project was held to before being called a formula bug: floating-
+  point cancellation intrinsic to the finite-volume flux-difference
+  stencil when the diffusion coefficient is large -- two mathematically-
+  equivalent but differently-grouped implementations (bsting_rf's vs
+  hermes-3's C++) of a divergence computed as the difference of much-
+  larger face fluxes will disagree at roughly float64-epsilon scaled by
+  the flux/divergence magnitude ratio, regardless of whether either
+  formula is "wrong." Deliberately not chased into a full C++-rebuild-
+  and-instrument cycle -- 1.85e-12 isn't blocking anything, and the
+  ablation done alongside `combined_edge_physics_curved` already ruled out
+  collisions/reactions/recycling as the cause of *that* run's larger
+  ~1e-10/0.25%-relative floor (a different, inherited-precision effect,
+  not this same intrinsic stencil floor).
+
+  Fixed the record-keeping, not just the number: `neutral_mixed_curved/
+  metadata.json` now records the actual achieved values and this
+  investigation (`follow_up_2026_07_09`) instead of just the original
+  loose bound; `test_neutral_mixed_curved_vs_hermes3.py`'s tolerance
+  tightened from `1e-8` to `5e-12` (~5x the real worst case). This is the
+  same standard every other validation run in this project is held to --
+  the gap was that this one specific test had drifted from it.
 
 - **2026-07-09 (later): first combined "edge/divertor-style" physics
   validation** (`combined_edge_physics_curved`) -- task list item #1 from

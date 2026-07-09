@@ -74,10 +74,33 @@ def test_neutral_mixed_matches_hermes3_on_curved_grid():
     mask = np.zeros((raw_grid.nx, raw_grid.ny, raw_grid.nz), dtype=bool)
     mask[interior_x] = not_boundary[interior_x]
 
+    # Tightened 2026-07-09 from an untested "< 1e-8" bound (recorded in
+    # metadata.json without ever checking the actual achieved number) to
+    # 5e-12, ~5x the real worst case (1.85e-12). Investigated, not just
+    # measured: this residual is NOT the same class of bug as every other
+    # curved-grid floor this project has found and fixed (all were genuine
+    # formula/ordering mismatches vs hermes-3's C++). Evidence instead
+    # points to floating-point cancellation inherent to the finite-volume
+    # divergence stencil (div_a_grad_perp_fv, shared with
+    # anomalous_diffusion_3d) when the local diffusion coefficient is
+    # large: at this test's worst point, Dnn ~558 (vs O(1) anomalous_D/chi/
+    # nu everywhere else this stencil has been validated), and the
+    # per-field relative error is ~1.1e-7 (~7 significant digits retained
+    # instead of float64's usual ~15-16) -- consistent with two
+    # mathematically-equivalent but differently-ordered flux-difference
+    # computations (bsting_rf's vs hermes-3's) each individually computing
+    # much-larger-than-final-answer face fluxes that nearly cancel. The
+    # residual also grows smoothly across the outer ~third of the domain
+    # (x=24..32) rather than spiking only at guard-cell-adjacent points,
+    # unlike every previously-fixed x-boundary-interpolation bug. Not
+    # proven via direct hermes-3 C++ instrumentation (the standard this
+    # project's other confirmed bugs were held to) -- flagged as a
+    # plausible, evidence-based explanation, not a certainty. See
+    # PARITY.md's Neutrals table and Change log.
     for name, mine, hermes3 in (
         ("density", ddt_N, ddt_N_hermes3),
         ("momentum", ddt_NV, ddt_NV_hermes3),
         ("pressure", ddt_P, ddt_P_hermes3),
     ):
         diff = np.abs(mine - hermes3)[mask]
-        assert diff.max() < 1e-8, f"{name}: max abs diff {diff.max():.3e} (tolerance 1e-8)"
+        assert diff.max() < 5e-12, f"{name}: max abs diff {diff.max():.3e} (tolerance 5e-12)"
