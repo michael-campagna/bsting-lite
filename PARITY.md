@@ -208,6 +208,38 @@ variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
 
+- **2026-07-09 (yet later, task #47): long-run trajectory stability
+  check** (`trajectory_all_physics_curved_with_sheath_long`) -- task list
+  item from the "what are we missing" review: the longest integrated
+  trajectory checked anywhere in this project until now was 10 steps
+  (t=0..0.01). Extended bsting_rf's own Kvaerno5+GMRES integration of the
+  exact same `trajectory_all_physics_curved_with_sheath` config (h+, e,
+  collisions, vorticity, sheath_boundary_parallel, diamagnetic_drift_fci
+  on the real curved fci-example-1 grid) 1000x further, to t=10.0. This is
+  deliberately **not** a hermes-3 comparison that far out -- two
+  independent adaptive integrators are expected to diverge from each
+  other at long times regardless of RHS correctness (already established
+  in `trajectory_all_physics_curved_longer`), and running hermes-3 itself
+  this many steps would cost hours given prior combined-run timings.
+  Instead checked the one thing that actually matters for "does this
+  blow up": boundedness and finiteness of bsting_rf's own trajectory.
+
+  Result: no NaN/Inf at any of 100 saved snapshots. `h+`'s density and
+  pressure stay essentially constant throughout (~1e-4 relative
+  variation). `Vort`'s magnitude grows smoothly from ~0.042 (the original
+  t=0.01 endpoint) to a peak of ~0.1995 at t~5.1, then **decreases** and
+  settles into a quasi-steady oscillation around 0.14-0.16 by t=10 -- a
+  physically sensible growth-then-saturation pattern (consistent with
+  this run's own vorticity/diamagnetic-drift physics), not runaway
+  numerical instability. The adaptive stepper needed noticeably more
+  resolution during the growth/peak phase (t~2..6, most of 122 total
+  steps) than during the initial near-flat period or the later settled
+  oscillation -- itself a sanity-check that the step controller is
+  behaving sensibly, not silently skipping real dynamics. Not pushed
+  further (e.g. t1=50/100) since the growth-saturate-oscillate pattern
+  already answers the actual question; a future task could extend
+  further if a specific concern arises.
+
 - **2026-07-09 (later still, task #52): neutral_mixed's curved-grid
   precision floor investigated and characterized**: per user direction to
   resolve this before moving to the next task list item, dug into why
