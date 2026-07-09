@@ -20,6 +20,7 @@ SPECIES_TYPE_FLAGS = {
     "evolve_pressure": "evolve_pressure",
     "quasineutral": "quasineutral",
     "zero_current": "zero_current",
+    "neutral_mixed": "neutral_mixed",
 }
 
 # type= entries recognized but handled via their own dedicated BOUT.inp
@@ -91,6 +92,70 @@ REACTION_KIND_TO_FLAG = {
 # one already found and documented in PARITY.md's Drifts & potential
 # table; add a new tuple here, not a new mechanism, when the next one is
 # found.
+#
+# Systematic audit (2026-07-09): real hermes-3's genuine incompatibilities
+# come from `include/component.hxx`'s write-once Options tracking --
+# `set()`/`setBoundary()` throw if a state key was already read via the
+# "final"-marking accessors (`get<>()`/`IS_SET` mark both `final` and
+# `final-domain`; `getNoBoundary<>()`/`IS_SET_NOBOUNDARY` mark only
+# `final-domain`, which blocks a later `set()` but not a later
+# `setBoundary()`) -- combined with `ComponentScheduler` always running
+# every component's `transform()` before any `finally()`, regardless of
+# list order. Grepped every ported component's real .cxx/.hxx source for
+# these accessors against every shared `state["fields"][...]` /
+# `state["species"][name][...]` key. Findings, beyond the already-known
+# electron_force_balance/vorticity pair below:
+#   - `recycling_fci.cxx::transform()` fully finalizes (`get<Field3D>()`)
+#     the recycle-*from* species' density/velocity/temperature -- meaning
+#     anything that still needs to `setBoundary()` those (i.e.
+#     sheath_boundary_parallel) must run first. Already satisfied: this
+#     project's fixed rhs.py order runs `_apply_sheath_boundary` before
+#     `_apply_target_recycling` (see physics/rhs.py's own module
+#     docstring), matching the real hermes-3 reference
+#     (`recycling_target_ny32`'s BOUT.inp: `sheath_boundary_parallel,
+#     recycling_fci`).
+#   - `amjuel_reaction.hxx` (the shared machinery behind
+#     amjuel_hyd_ionisation/recombination/hydrogen_charge_exchange) never
+#     calls a "final"-marking accessor at all -- only `add()`/`subtract()`
+#     on `*_source`/`collision_frequency` fields, and plain (non-final)
+#     reads elsewhere. It creates no write-once constraint of its own, so
+#     `reactions` composes safely regardless of where it's listed, as long
+#     as the species it reacts have density/velocity/temperature/AA
+#     already populated (an ordinary data-dependency, not a lock).
+#     Confirmed by running a real combined hermes-3 reference (neutral_mixed
+#     + collisions + vorticity + sheath_boundary_parallel +
+#     diamagnetic_drift_fci + recycling_fci + reactions, listed in that
+#     order) that completes with no `ComponentScheduler` exception -- see
+#     `tests/validation_runs/combined_edge_physics_curved`.
+#   - `electron_force_balance.cxx` finalizes (`IS_SET`) *every* species'
+#     density in `state["species"]`, not just its own electron/ion pair --
+#     so if it's ever combined with a neutral or extra ion species, it
+#     must still be listed after anything that needs to `set()`/
+#     `setBoundary()` *that* species' density too (not just h+/e's),
+#     generalizing the existing sheath-before-electron_force_balance rule.
+#   - `quasineutral.cxx`/`zero_current.cxx` (the electron closure
+#     transport-emc3 actually uses, as opposed to this project's
+#     fully-evolved-electron workaround for the vorticity runs) touch only
+#     `species["density"/"charge"/"AA"]` and `species["velocity"]`
+#     respectively -- neither reads or writes `fields["phi"]`, so unlike
+#     electron_force_balance there is no structural reason they'd conflict
+#     with vorticity. Not yet exercised together in any bsting_rf
+#     validation run (every vorticity run so far fully evolves both
+#     species instead) -- a real coverage gap, not a known incompatibility;
+#     worth a future validation run since it's the electron closure real
+#     hermes-3 stellarator/edge examples actually use.
+#   - `ion_viscosity.cxx`'s unported perpendicular branch (`perpendicular =
+#     true`, see PARITY.md's Collisions & viscosity table for why it's out
+#     of scope) writes to `state["fields"]["DivJextra"]`, which couples to
+#     vorticity's own vorticity-source terms in the real C++. Not a live
+#     concern -- bsting_rf's `ion_viscosity.py` never exercises this branch
+#     -- but flagged here so it isn't missed if perpendicular ion viscosity
+#     is ever ported.
+# None of the above rose to the level of a new `INCOMPATIBLE_FLAG_PAIRS`
+# entry: they're either already satisfied by rhs.py's existing fixed
+# order, or (amjuel_reaction) genuinely unconstrained, or (quasineutral/
+# zero_current + vorticity) an untested-but-structurally-fine combination
+# rather than a real conflict.
 INCOMPATIBLE_FLAG_PAIRS: list[tuple[str, str, str]] = [
     (
         "include_electron_force_balance", "include_vorticity",

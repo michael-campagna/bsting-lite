@@ -65,6 +65,20 @@ class SpeciesConfig:
     quasineutral: bool = False
     zero_current: bool = False
 
+    # hermes-3's ``[name] type = neutral_mixed`` -- a single self-contained
+    # component replacing evolve_density/momentum/pressure entirely for
+    # this species (see physics/neutral_mixed.py's module docstring for the
+    # real formula differences from the ion/electron evolve_* functions).
+    # Mutually exclusive with evolve_density/momentum/pressure/quasineutral/
+    # zero_current on the same species -- physics/rhs.py::_finally_pass
+    # dispatches to physics.neutral_mixed.neutral_mixed() instead of those
+    # when this is set. Note: hermes-3's own neutral_mixed.cxx default
+    # density_floor is 1e-8, not this dataclass's generic ion/electron
+    # default of 1e-5 -- set density_floor explicitly for a neutral_mixed
+    # species (see tests/parity/test_neutral_mixed_curved_vs_hermes3.py,
+    # which relies on physics/neutral_mixed.py's own 1e-8 default directly).
+    neutral_mixed: bool = False
+
     anomalous_D: float | None = None
     anomalous_chi: float | None = None
     anomalous_nu: float | None = None

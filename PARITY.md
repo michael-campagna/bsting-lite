@@ -54,7 +54,7 @@ Status legend:
 
 | hermes-3 component | Status | Notes |
 |---|---|---|
-| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to ~1e-14 (`tests/validation_runs/neutral_mixed_ny32`). |
+| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to genuine machine precision (~1e-14) **on a flat straight-slab grid only** (`tests/validation_runs/neutral_mixed_ny32`). **On a curved grid, only ever validated to a loose `< 1e-8` bound with no actual achieved number recorded** (`neutral_mixed_curved`) — unlike every other component, this floor was never root-caused/tightened (see the Bxy-guard-cell fix in the Change log, which fixed the equivalent floor for evolve_density/momentum/pressure). Real numbers now available via the combined run below: ~1e-13 absolute at t=0, growing to ~1e-10 absolute / 0.25% relative (momentum) at t=0.001 — a genuine, still-open precision gap, not just a loose historical bound. **Wired into `physics/rhs.py::build_rhs` 2026-07-09** via `SpeciesConfig.neutral_mixed` (dispatched in `_finally_pass`, replacing evolve_density/momentum/pressure for that species) — previously only ever called standalone in its own parity tests. Validated end-to-end composed with collisions/vorticity/sheath/diamagnetic-drift/reactions/recycling (`tests/validation_runs/combined_edge_physics_curved`). |
 | `neutral_boundary.cxx` | ⏸️ | Alternate neutral boundary condition |
 | `recycling.cxx`, `recycling_fci.cxx` | 🟡 | `physics/recycling.py`, wired via `SpeciesConfig.recycle_multiplier`/`recycle_energy_eV` + `config.include_target_recycling` (needs `include_sheath_boundary_parallel=True`). **Target-recycling branch only**: `RecyclingFCI::transform()` in the real C++ never actually computes `sol_recycle`/`pfr_recycle`/`neutral_pump` (declared, diagnosed, but dead code) — and no real FCI/stellarator example uses this component at all (confirmed by grepping every `examples/{fci,stellarator}/*/BOUT.inp`); the only real FCI-mode reference, `tests/integrated/1D-sheathtest-recycling-fci`, itself only sets `target_recycle`. Validated exactly (`~0.0`) against hermes-3's own `S{to}_target_recycle`/`E{to}_target_recycle` diagnostic channels (`tests/validation_runs/recycling_target_ny32`), plus a combined check that it composes correctly with `sheath_boundary_parallel` in the same `rhs()` call. |
 
@@ -125,7 +125,10 @@ edge/divertor-detachment-style physics is ever brought into scope.
 `physics/rhs.py`'s fixed two-pass composition (see its module docstring).
 `recalculate_metric.cxx`, `transform.cxx`, `yboundary_regions.cxx`,
 `fci_gridcheck.cxx` — superseded by bsting_rf's own from-scratch
-`grid/geometry.py` and `fci/transform.py`.
+`grid/geometry.py` and `fci/transform.py`. `io/output.py` writes
+hermes-3-style `BOUT.dmp.0.nc` + `BOUT.inp`/`BOUT.settings` output so a
+bsting_rf run directory is directly readable by `xhermes`/`xbout` (see
+2026-07-08 change log entry).
 
 ## Current priority order (per user direction, 2026-07-05; updated 2026-07-06)
 
@@ -205,6 +208,202 @@ variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
 
+- **2026-07-09 (later): first combined "edge/divertor-style" physics
+  validation** (`combined_edge_physics_curved`) -- task list item #1 from
+  the "what are we missing" review, the highest-value untested combination
+  since no real hermes-3 FCI/stellarator example exercises it either. Built
+  and ran a real hermes-3 reference combining, for the first time in this
+  project, a genuine `neutral_mixed` species with `reactions` (ionisation/
+  recombination/charge_exchange), `recycling_fci` (target recycling),
+  `collisions`, `vorticity`, `sheath_boundary_parallel`, and
+  `diamagnetic_drift_fci` all in one run, on the real curved fci-example-1
+  grid. Component order (`h+, e, h, collisions, vorticity,
+  sheath_boundary_parallel, diamagnetic_drift_fci, recycling_fci,
+  reactions`) chosen per the same-day systematic incompatibility audit
+  below and confirmed to run cleanly with no `ComponentScheduler`
+  conflicts.
+
+  Getting a real, comparable bsting_rf side required closing a genuine gap,
+  not just writing a test: `physics/neutral_mixed.py::neutral_mixed()`
+  existed and was validated in isolation (`neutral_mixed_ny32`,
+  `neutral_mixed_curved`) but was never wired into
+  `physics/rhs.py::build_rhs` -- every earlier neutral-species validation
+  called it standalone, and `atomic_reactions_curved`'s own combined test
+  deliberately avoided this by treating its neutral species as an ordinary
+  evolved fluid instead. Wired in via a new `SpeciesConfig.neutral_mixed`
+  flag (`config/schema.py`, mutually exclusive with evolve_density/
+  momentum/pressure on the same species) and a dispatch branch in
+  `rhs.py::_finally_pass` that calls `neutral_mixed()` instead of the ion/
+  electron evolve_* trio for such a species, plus a `SPECIES_TYPE_FLAGS`
+  entry (`config/components.py`) so a real `[name] type = neutral_mixed`
+  BOUT.inp line resolves correctly too. `_finally_pass` now also takes
+  `dagp_fv_factors` (threaded from `build_rhs`'s existing closure) since
+  `neutral_mixed()` needs it for its own perpendicular-diffusion term.
+  `temperature_floor_eV_normalized`/`neutral_lmax` are computed from
+  `config.normalization.{Tnorm,rho_s0}` at call time (hermes-3's real
+  0.1 eV / 0.1 m defaults, non-dimensionalized per-run), matching
+  `test_neutral_mixed_curved_vs_hermes3.py`'s already-validated convention
+  rather than the function's own Python-default values (which are
+  pre-computed for a *different*, now-stale reference normalization and
+  would silently be wrong for this run's Tnorm=20/Bnorm=2.5).
+
+  One real cross-check caught during setup: bsting_rf's
+  `config.include_collisions` is a single bundled flag with no per-pair
+  on/off (see `_apply_collisions`'s own docstring), so matching the
+  reference exactly required enabling `electron_neutral`/`ion_neutral`/
+  `neutral_neutral` in the hermes-3 BOUT.inp's `[collisions]` block too --
+  every earlier curved-grid combined run left these off since it had no
+  real neutral species for them to apply to. Caught by reasoning about the
+  mismatch *before* running the comparison (not by a failing test), and
+  fixed by editing the reference's BOUT.inp and rederiving it, rather than
+  weakening the check.
+
+  `tests/parity/test_combined_edge_physics_curved.py`: full `build_rhs`
+  pipeline (neutral_mixed + collisions + vorticity + sheath +
+  diamagnetic-drift + ionisation + recombination + charge_exchange +
+  target_recycling all active in one `rhs()` call) checked against real
+  hermes-3 `ddt(N)/ddt(NV)/ddt(P)` per species and `ddt(Vort)`, at both
+  real dumped snapshots (t=0 and t=0.001, the one CVODE step hermes-3
+  itself took). Original changelog draft here loosely described this as
+  "passes at 1e-9, within the expected combined-check range" -- **corrected
+  after direct user pushback that this warranted checking, not asserting**.
+  The real per-field numbers: `h+`/`e` (evolve_density/momentum/pressure)
+  reach genuine machine precision, same as every other combined check on
+  this grid (~1e-14 to 1e-18 absolute; ~1e-9 to 1e-13 relative) -- tightened
+  to a 1e-11 tolerance accordingly. `h` (neutral_mixed) does not: ~1e-13
+  absolute at t=0, growing to ~1e-10 (density/momentum) and 0.25%
+  *relative* momentum error at t=0.001 -- kept at a separate, explicit 1e-9
+  tolerance for this species only (not a shared, unexplained bound).
+
+  Root-caused, not left as "acceptable combined-check noise": ablation
+  (collisions off, reactions off, recycling off, one at a time, same
+  dumped state) showed removing collisions or reactions makes `h`'s
+  residual *much worse* (3.7e-7 to 4e-5) -- confirming both are correctly
+  wired and genuinely load-bearing, not the source of the small residual.
+  The real explanation is older: `neutral_mixed_curved`
+  (`tests/validation_runs/neutral_mixed_curved/metadata.json`), the
+  standalone validation of `physics/neutral_mixed.py` on this same curved
+  grid, only ever recorded `"max_abs_diff_*": "< 1e-8"` -- the *tolerance*,
+  not an actual achieved number -- and was never root-caused/tightened the
+  way every other component's curved-grid floor was (see the Bxy-guard-cell
+  fix entry below, which took every *other* component from a ~1e-9 floor
+  to ~1e-13). `neutral_mixed` **does** reach genuine machine precision on a
+  flat straight-slab grid (`neutral_mixed_ny32`: 3.3e-15, after the real
+  `dissipative`/`fixflux` positional-argument fix documented there) -- so
+  this is specifically a curved-grid gap, previously invisible because
+  `neutral_mixed_curved`'s own test never reported (or was tightened
+  against) its actual achieved number. This combined run is simply the
+  first place that pre-existing gap shows up with real evidence. Filed as
+  a follow-up (not chased further in this pass, to stay within this
+  session's scope): root-cause `neutral_mixed`'s curved-grid floor the same
+  way the Bxy fix did for evolve_density/momentum/pressure.
+
+  Full regression suite: 123 passed, 0 failed (up from a 118-passed
+  baseline -- +2 new tests here, +3 previously-deselected xhermes tests now
+  counted since a prior session's work), confirming no regressions from the
+  `_finally_pass` signature change or the new `SpeciesConfig` field.
+
+  Aside, confirmed empirically while building the reference: this combined
+  physics set is substantially stiffer than any earlier curved-grid
+  combined run -- hermes-3's own single CVODE step (t=0 -> 0.001) took
+  ~43 minutes wall time on one CPU core (995 RHS evals, vs.
+  single-digit-to-low-hundreds for every earlier combined reference on the
+  same grid) -- consistent with genuinely new physics interactions
+  (neutral transport + reactions + recycling, now coupled to vorticity/
+  drifts for the first time) rather than a run misconfiguration.
+
+- **2026-07-09: systematic component-incompatibility audit**: per user
+  direction to address every gap identified in the "what are we missing"
+  review (task list, this session), rather than continue growing
+  `config/components.py::INCOMPATIBLE_FLAG_PAIRS` reactively (it had
+  exactly one entry, found only because a real combined run crashed).
+  Grepped every ported component's real hermes-3 `.cxx`/`.hxx` source for
+  `include/component.hxx`'s write-once accessors (`get<>()`/`IS_SET` mark
+  a state key `final` + `final-domain`, blocking any later `set()` or
+  `setBoundary()`; `getNoBoundary<>()`/`IS_SET_NOBOUNDARY` mark only
+  `final-domain`, blocking a later `set()` but not `setBoundary()`) against
+  every shared `state["fields"]`/`state["species"][name]` key, cross-
+  referenced against `ComponentScheduler`'s two-pass transform-then-finally
+  structure. Full findings recorded in `config/components.py`'s own
+  comment block (kept next to the table it documents, not duplicated
+  here). Headline results: no new mutually-exclusive pair was found --
+  `recycling_fci`'s full-finalizing read of the recycle-source species'
+  density/velocity/temperature (an ordering constraint, not a conflict)
+  is already satisfied by `physics/rhs.py`'s existing fixed component
+  order; `amjuel_reaction.hxx` (ionisation/recombination/charge_exchange)
+  creates no write-once constraint at all; `quasineutral`/`zero_current`
+  (the electron closure real hermes-3 stellarator/edge examples actually
+  use, as opposed to this project's fully-evolved-electron workaround)
+  touch neither `phi` nor anything electron_force_balance-adjacent, so
+  there's no structural reason to expect a vorticity conflict there --
+  flagged as a real coverage gap (untested, not unsafe) rather than a new
+  incompatibility.
+
+  Verified empirically alongside the audit, not just re-derived from
+  source: built and ran the first-ever combined reference exercising
+  `neutral_mixed` + `reactions` (ionisation/recombination/charge_exchange)
+  + `recycling_fci` (target recycling) together with `collisions` +
+  `vorticity` + `sheath_boundary_parallel` + `diamagnetic_drift_fci` on
+  the real curved fci-example-1 grid -- see the
+  `combined_edge_physics_curved` entry below for the full result. The
+  component order chosen for that run (`h+, e, h, collisions, vorticity,
+  sheath_boundary_parallel, diamagnetic_drift_fci, recycling_fci,
+  reactions`) is exactly what this audit predicts is safe, and no real
+  hermes-3 FCI/stellarator example combines this set to check against --
+  confirmed directly by grepping every `examples/{fci,stellarator}/*/
+  BOUT.inp` in this hermes-3 checkout (`transport-emc3` is the closest,
+  but is only `h+, e, collisions, sheath_boundary_parallel,
+  electron_force_balance` -- no neutrals, no reactions, no recycling, no
+  vorticity).
+
+- **2026-07-08 (yet later still): `io/output.py`, a hermes-3-compatible
+  output writer** so bsting_rf run directories can be read by the same
+  `xhermes`/`xbout` tooling used for real BSTING/hermes-3 runs (e.g.
+  `$HOME/process_outputs/read_hermes.py`). Two things confirmed by direct
+  testing against a real hermes-3 dump before writing any code: (1)
+  `xhermes.open()` always parses `data/BOUT.settings` via
+  `boutdata.data.BoutOptionsFile` — the *same* parser class used for
+  BOUT.inp (identical `[section]`/`key = value` grammar) — so a plain copy
+  of the run's own BOUT.inp at `data/BOUT.settings` works fine; there is no
+  need to reproduce BOUT++'s full resolved-option-tree dump with its
+  `# type: ..., doc: ..., source: ...` comments. (2) `xhermes.load.
+  open_hermesdataset` auto-annotates `units`/`conversion` attrs on any 4D
+  field it doesn't already recognize, purely from name prefix
+  ("N"/"NV"/"T"/"V"/"P"/"phi") and on a fixed set of static geometry names
+  ("dx", "g11", "J", ...) — without needing `ds.attrs["geometry"]` set to
+  "fci" (a real curved-grid FCI dump has `geometry == ""` and still loads
+  and unnormalises correctly). So the writer only sets `units`/`conversion`
+  explicitly where that name-prefix heuristic would misfire — just `Vort`
+  (its own name starts with "V", the velocity prefix) — everything else is
+  left unset and filled in by xhermes itself. Also found and fixed one real
+  gap this way: without an explicit `use_metric_3d=1` mesh scalar, xbout
+  falls back to a strict `nz*dz == 2*pi*(ZMAX-ZMIN)` toroidal-domain-size
+  check that FCI's non-uniform-in-y `dz` legitimately fails, producing a
+  spurious warning on every load (confirmed absent on a real hermes-3 FCI
+  dump, which sets `use_metric_3d=1` explicitly for exactly this reason).
+  Validated three ways: (a) a full round-trip test
+  (`tests/parity/test_output_writer_xhermes_roundtrip.py`) that writes 3
+  timesteps taken directly from a real hermes-3 dump, reopens via
+  `xhermes.open()`, and confirms both the raw (normalized) and unnormalised
+  (physical-unit) values match to machine/near-machine precision; (b) the
+  real `$HOME/process_outputs/read_hermes.py` script run as a subprocess
+  against a writer-produced directory — confirmed it opens and prints
+  coordinates correctly; (c) a separate direct check with `xhermes.
+  open(..., chunks=None)` (eager loading) confirming full plotting-style
+  field access (`.isel(t=...).sel(y=...,z=...)`) works end-to-end.
+  **Not a bug in this writer**: `read_hermes.py`'s own plotting functions
+  raise `FileNotFoundError` under pytest's default *lazy* dask+h5py loading
+  because the script's own `os.chdir()` into `processed_outputs/` happens
+  before the lazy arrays are computed, invalidating their relative dump
+  path — reproduced identically against the *real*, unmodified hermes-3
+  validation-run dump, so this is a pre-existing quirk of the script/xbout's
+  lazy backend, not something introduced here. Per explicit user
+  instruction, `read_hermes.py` itself was not modified or touched.
+  Deliberately out of scope for this pass: `phi` (would require re-running
+  the Laplacian solve, not just writing already-computed trajectory data)
+  and hermes-3's cvode/PETSc/build-flag diagnostic scalars (`cvode_*`,
+  `has_*`, `wtime*`) — meaningless for a diffrax-based integrator, so not
+  fabricated.
 - **2026-07-08 (correction): the "confirmed FieldFactory product bug" was
   a misdiagnosis, not a real hermes-3 bug**: several archived BOUT.inp
   files (`diamagnetic_drift_ny16`, `anomalous_diffusion_3d_ny16`,

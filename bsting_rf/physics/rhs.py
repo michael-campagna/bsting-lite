@@ -120,6 +120,7 @@ from bsting_rf.physics.electron_force_balance import (
 from bsting_rf.physics.evolve_density import evolve_density
 from bsting_rf.physics.evolve_momentum import evolve_momentum
 from bsting_rf.physics.evolve_pressure import evolve_pressure
+from bsting_rf.physics.neutral_mixed import neutral_mixed as _neutral_mixed
 from bsting_rf.physics.anomalous_diffusion_3d import anomalous_diffusion_3d
 from bsting_rf.physics.collisions import (
     collide,
@@ -816,6 +817,7 @@ def _finally_pass(
     geometry: Geometry,
     transform: FCITransform,
     fv_geometry: FVGeometry,
+    dagp_fv_factors: dict[str, jnp.ndarray] | None = None,
 ) -> State:
     dstate_species: dict[str, dict[str, jnp.ndarray]] = {}
     for sp in config.species_config:
@@ -823,6 +825,28 @@ def _finally_pass(
         N, V = w["N"], w["V"]
         zero = jnp.zeros_like(N)
         entry = {"density": zero, "momentum": zero, "pressure": zero}
+
+        if sp.neutral_mixed:
+            # Self-contained component -- replaces evolve_density/momentum/
+            # pressure entirely for this species, see SpeciesConfig.
+            # neutral_mixed's own docstring. temperature_floor_eV_normalized/
+            # neutral_lmax are hermes-3's real defaults (0.1 eV, 0.1 m)
+            # non-dimensionalized by *this run's* Tnorm/rho_s0 -- see
+            # physics/neutral_mixed.py's module docstring and
+            # test_neutral_mixed_curved_vs_hermes3.py, which validates this
+            # exact non-dimensionalization.
+            ddt_N, ddt_NV, ddt_P = _neutral_mixed(
+                N, w["NV"], w["P"], sp.AA, geometry, transform, fv_geometry, dagp_fv_factors,
+                density_source=w["density_source"], momentum_source=w["momentum_source"],
+                pressure_source=w["pressure_source"], energy_source=w["energy_source"],
+                density_floor=sp.density_floor,
+                temperature_floor_eV_normalized=0.1 / config.normalization.Tnorm,
+                collision_frequency=w["collision_frequency"],
+                neutral_lmax=0.1 / config.normalization.rho_s0,
+            )
+            entry = {"density": ddt_N, "momentum": ddt_NV, "pressure": ddt_P}
+            dstate_species[sp.name] = entry
+            continue
 
         # hermes-3's evolve_density/evolve_momentum/evolve_pressure all read a
         # *shared* state["fastest_wave"] when a sound_speed component is
@@ -966,7 +990,9 @@ def build_rhs(
         if config.include_electron_force_balance:
             _apply_electron_force_balance(working, config, geometry, transform)
         fastest_wave = _compute_fastest_wave(working, config)
-        dstate = _finally_pass(working, overrides, fastest_wave, config, geometry, transform, fv_geometry)
+        dstate = _finally_pass(
+            working, overrides, fastest_wave, config, geometry, transform, fv_geometry, dagp_fv_factors,
+        )
         if config.include_vorticity:
             dstate["fields"]["vorticity"] = _compute_ddt_vorticity(
                 working, config, geometry, transform, phi, Vort, divjdia_total,
