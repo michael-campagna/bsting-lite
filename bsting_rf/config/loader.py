@@ -99,6 +99,17 @@ _COLLISIONS_IGNORED_KEYS = {
     "electron_electron", "electron_ion", "electron_neutral",
     "ion_ion", "ion_neutral", "neutral_neutral", "ei_multiplier", "frictional_heating",
 }
+# [solver] mxstep/rtol/atol map directly onto SolverConfig.max_steps/rtol/
+# atol -- the three settings that actually govern diffrax's own adaptive
+# stepping. `type` (pvode/cvode/...) is real but not individually
+# respected: bsting_rf always uses Kvaerno5 (see integrate/diffrax_backend.py),
+# the closest analog to hermes-3's own BDF/Newton CVODE. The rest are
+# real CVODE/PVODE-specific knobs (preconditioning, nonlinear iteration
+# caps, debug behavior) with no bsting_rf equivalent.
+_SOLVER_KNOWN_KEYS = {"mxstep", "rtol", "atol"}
+_SOLVER_IGNORED_KEYS = {
+    "type", "debug_on_failure", "use_precon", "maxl", "max_nonlinear_iterations", "mms", "mms_initialise",
+}
 
 
 def _warn_unused(section: dict, section_path: str, known_keys: set[str], ignored_keys: set[str] = frozenset()) -> None:
@@ -274,11 +285,22 @@ def load_run_config(
     vorticity_section = parsed.get("vorticity", {})
     if vorticity_section:
         _warn_unused(vorticity_section, "vorticity", _VORTICITY_KNOWN_KEYS)
+
+    solver_section = parsed.get("solver", {})
+    if solver_section:
+        _warn_unused(solver_section, "solver", _SOLVER_KNOWN_KEYS, ignored_keys=_SOLVER_IGNORED_KEYS)
+    solver_defaults = SolverConfig()
+    solver = SolverConfig(
+        max_steps=int(solver_section["mxstep"]) if "mxstep" in solver_section else solver_defaults.max_steps,
+        rtol=float(solver_section["rtol"]) if "rtol" in solver_section else solver_defaults.rtol,
+        atol=float(solver_section["atol"]) if "atol" in solver_section else solver_defaults.atol,
+    )
+
     run_config = RunConfig(
         grid_file=Path(bout_inp_path),
         normalization=normalization,
         drift=DriftConfig(enable_diamagnetic_drift=diamagnetic_drift),
-        solver=SolverConfig(),
+        solver=solver,
         mxg=mxg,
         species=tuple(species_names),
         species_config=species_configs,

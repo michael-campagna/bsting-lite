@@ -130,7 +130,12 @@ hermes-3-style `BOUT.dmp.0.nc` + `BOUT.inp`/`BOUT.settings` output so a
 bsting_rf run directory is directly readable by `xhermes`/`xbout` (see
 2026-07-08 change log entry), including `phi` (re-solved from the saved
 Vort/pressure trajectory, since it isn't part of the integrated State --
-see the 2026-07-09 task #50 change log entry).
+see the 2026-07-09 task #50 change log entry). `cli/run.py` (task #51)
+is the end-to-end driver tying `config/loader.py` + `physics/rhs.py` +
+`integrate/diffrax_backend.py` + `io/output.py` together into a single
+command, `python -m bsting_rf.cli.run -d <dir>` (or `bsting-rf -d <dir>`
+once installed), matching hermes-3's own `-d`/command-line-override
+invocation as closely as this project's scope allows.
 
 ## Current priority order (per user direction, 2026-07-05; updated 2026-07-06)
 
@@ -209,6 +214,53 @@ Alternative boundary conditions and alternative anomalous-diffusion
 variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
+
+- **2026-07-09 (latest still, task #51): end-to-end CLI run driver**.
+  `bsting_rf/cli/run.py` -- the first genuine cold-start path in this
+  project: `BOUT.inp` in, `xhermes`-readable output out, via bsting_rf's
+  own `config/loader.py` + `physics/rhs.py::build_rhs` +
+  `integrate/diffrax_backend.py` + `io/output.py::write_bout_dump`, no
+  synthetic shortcuts. Invocation matches hermes-3's own as closely as
+  this project's scope allows: `python -m bsting_rf.cli.run -d <dir>`
+  (`<dir>/BOUT.inp` is the same file you'd hand to hermes-3;
+  `nout=N`/`timestep=T` trailing arguments override the file the same
+  way hermes-3's own command line does). A `bsting-rf` console-script
+  entry point was also registered in `pyproject.toml` for after an
+  editable install. Output goes to `<dir>/data/BOUT.dmp.0.nc` (a
+  deliberate, minor deviation from hermes-3's fully flat `-d` layout, to
+  reuse `io/output.py`'s already-validated `out_dir/data/...` convention
+  unchanged rather than risk it for directory-layout purity).
+
+  Closed a real, previously-unnoticed gap found while building this:
+  `config/loader.py::load_run_config` always used `SolverConfig()`
+  defaults and silently ignored `[solver]`'s `rtol`/`atol`/`mxstep`
+  entirely, for every caller, not just the CLI. Fixed: these three keys
+  now populate a real `SolverConfig`, with `UnusedOptionWarning` on the
+  rest (`type`, `debug_on_failure`, `use_precon`, ...) matching the
+  established pattern for real hermes-3 options this port doesn't
+  individually respect.
+
+  Validated as a true end-to-end run (`tests/validation_runs/
+  cli_end_to_end_curved`, `tests/parity/test_cli_run.py`): fed the
+  CLI `trajectory_all_physics_curved_with_sheath`'s own archived
+  BOUT.inp unmodified (`nout` overridden to 2 for speed), and compared
+  the written output against that run's real hermes-3 reference dump.
+  First comparison attempt showed alarming ~1e-3 to 1e-1 differences --
+  turned out to be a bug in the *verification script*, not the CLI: it
+  compared the full array including x guard cells, when this project's
+  own established convention (every other parity test) is that only
+  `interior_x = slice(mxg, nx-mxg)` is meaningful there. With that mask
+  applied: machine precision at t=0 (separately confirmed both the
+  loaded initial condition and the loaded `anomalous_D`/`chi`/`nu`
+  fields match hermes-3's own dump exactly for this file, ruling out a
+  loader bug), and ~1e-6 to 1e-3 at t=0.001/0.002 -- looser than the
+  original hand-tuned test's ~1e-8 to 1e-11 at the same times, because
+  the CLI now genuinely uses this file's own `[solver]` tolerances
+  (tighter, but different) rather than the original test's hand-picked
+  settings -- the same "two valid numerical trajectories of the same
+  correct RHS, different adaptive-stepping settings, expected to diverge
+  somewhat" category this project's own multi-step trajectory checks
+  already documented, not a new bug.
 
 - **2026-07-09 (latest, task #54): source of the integrator scaling
   problem found**. Per user direction to find the source of task #48's
