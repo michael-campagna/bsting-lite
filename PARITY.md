@@ -210,6 +210,36 @@ variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
 
+- **2026-07-09 (latest, task #54): source of the integrator scaling
+  problem found**. Per user direction to find the source of task #48's
+  hang/crash, bisected systematically on the same 34x60x64 grid (ny=60):
+  (1) `Tsit5` (fully explicit, no Newton, no GMRES) hangs identically to
+  `Kvaerno5` -- rules out Newton/GMRES specifically; (2) the same
+  vorticity-enabled config on a tiny grid (8x32x4, ny=32) integrates in
+  36s -- rules out vorticity alone; (3) the same large 34x60x64 grid
+  **without** vorticity integrates in 28s -- rules out large-grid-size
+  alone. The combination is the source: vorticity's dense per-y-plane
+  Laplacian factorization (`operators/laplacian.py::
+  factorize_laplacian_per_plane`'s output, the ~2.45GB of "captured
+  constants" JAX warns about on every vorticity-enabled compile), closed
+  over by `rhs`, causes `diffrax.diffeqsolve`'s internal loop/stepping
+  machinery to blow up at this grid size -- even though a bare `rhs()`
+  call with the identical closure runs in under a second. Leading
+  hypothesis, not yet confirmed: `integrate/diffrax_backend.py` never
+  passes an explicit `adjoint=`, so it uses diffrax's default
+  `RecursiveCheckpointAdjoint` (binomial gradient-checkpointing support
+  this project never actually uses, since nothing here needs gradients
+  through a trajectory) -- checkpointing machinery deciding what to
+  save/recompute at each step may be mishandling the large closed-over
+  constant. Full bisection table and next-step candidates (thread
+  geometry via diffrax's `args` instead of a closure; try
+  `adjoint=diffrax.ForwardMode()`) in
+  `tests/validation_runs/production_scale_profiling/
+  task54_integrator_scaling_source.md`. Not fixed in this pass -- this is
+  a real, currently-unresolved blocker for running vorticity at any grid
+  larger than what's already validated (ny<=10), independent of physics
+  correctness (unaffected).
+
 - **2026-07-09 (latest, task #48, reduced scope): production-scale grid
   attempt found a real integrator scaling problem, not the RHS**. Per user
   direction (a minimal, few-timestep pass rather than the plan's full M4
