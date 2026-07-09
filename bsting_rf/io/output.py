@@ -48,6 +48,7 @@ from bsting_rf.config.schema import RunConfig
 from bsting_rf.fci.transform import FCITransform
 from bsting_rf.grid.geometry import Geometry
 from bsting_rf.grid.gridfile import RawGrid
+from bsting_rf.physics.rhs import compute_phi_trajectory
 from bsting_rf.physics.state import State
 
 BOUT_VERSION = 5.2  # format-compatibility marker, matches the BOUT-dev version validated against
@@ -182,7 +183,7 @@ _FIELD_KEY_TO_PREFIX = {"density": "N", "momentum": "NV", "pressure": "P"}
 
 
 def _species_fields(
-    run_config: RunConfig, normalization: Normalization, trajectory: State
+    run_config: RunConfig, normalization: Normalization, trajectory: State, geometry: Geometry | None = None
 ) -> dict[str, xr.DataArray]:
     dims = ("t", "x", "y", "z")
     attrs_base = {"cell_location": "CELL_CENTRE", "direction_y": "Standard", "direction_z": "Standard"}
@@ -265,6 +266,28 @@ def _species_fields(
                 "long_name": "vorticity",
             },
         )
+        # phi is never part of the integrated State pytree (see
+        # physics/state.py's module docstring) -- recovered here from the
+        # saved Vort/pressure trajectory via the exact same solve_phi call
+        # build_rhs's rhs() uses internally (physics/rhs.py::
+        # compute_phi_trajectory), not a re-derivation. Explicit attrs
+        # (not left to xhermes's own name-based auto-inference) matching a
+        # real hermes-3 dump's own "phi" variable exactly (confirmed
+        # directly: conversion == Tnorm, units "V", source "vorticity").
+        if run_config.include_vorticity and geometry is not None:
+            phi = compute_phi_trajectory(geometry, run_config, trajectory)
+            out["phi"] = xr.DataArray(
+                np.asarray(phi, dtype="float64"),
+                dims=dims,
+                attrs={
+                    **attrs_base,
+                    "source": "vorticity",
+                    "conversion": normalization.Tnorm,
+                    "units": "V",
+                    "standard_name": "potential",
+                    "long_name": "plasma potential",
+                },
+            )
     return out
 
 
@@ -316,7 +339,7 @@ def write_bout_dump(
     data_vars.update(_mesh_and_topology_scalars(raw_grid))
     data_vars.update(_normalization_scalars(run_config.normalization))
     data_vars.update(_geometry_fields(raw_grid, geometry, transform))
-    data_vars.update(_species_fields(run_config, run_config.normalization, trajectory))
+    data_vars.update(_species_fields(run_config, run_config.normalization, trajectory, geometry))
 
     data_vars["t_array"] = xr.DataArray(
         ts,

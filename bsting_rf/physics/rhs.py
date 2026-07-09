@@ -106,6 +106,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+import jax
 import jax.numpy as jnp
 import jax.tree_util as jtu
 
@@ -1006,6 +1007,43 @@ def build_rhs(
         return dstate
 
     return rhs
+
+
+def compute_phi_trajectory(geometry: Geometry, config: RunConfig, trajectory: State) -> jnp.ndarray:
+    """Recomputes phi at every saved trajectory snapshot, shape ``(nt, nx,
+    ny, nz)``.
+
+    ``phi`` (when self-consistently solved via vorticity) is never part of
+    the integrated ``State`` pytree -- see physics/state.py's module
+    docstring -- so a saved trajectory (e.g. diffrax's ``sol.ys``) never
+    carries it directly. This recovers it the same way ``build_rhs``'s
+    ``rhs()`` does internally each call (``pi_hat`` + ``solve_phi``, with a
+    once-built Laplacian factorization), just run once per saved snapshot
+    instead of once per RHS evaluation -- not a re-derivation, the exact
+    same solve. Only valid for a trajectory produced with
+    ``config.include_vorticity=True``.
+    """
+    Vort_traj = jnp.asarray(trajectory["fields"]["vorticity"])
+    charged = [sp for sp in config.species_config if sp.charge != 0.0]
+    pressures_traj = {sp.name: jnp.asarray(trajectory["species"][sp.name]["pressure"]) for sp in charged}
+
+    C = config.vorticity_average_atomic_mass / geometry.Bxy**2
+    vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
+    factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
+
+    def _phi_at(Vort_t, pressures_t):
+        pih = pi_hat(
+            [(pressures_t[sp.name], sp.charge, sp.AA) for sp in charged],
+            config.vorticity_average_atomic_mass,
+        )
+        return solve_phi(
+            Vort_t, pih, geometry, config.vorticity_average_atomic_mass,
+            factorization=factorization,
+            tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
+            restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
+        )
+
+    return jax.vmap(_phi_at, in_axes=(0, 0))(Vort_traj, pressures_traj)
 
 
 def assert_structure_preserved(rhs: RHS, t: float, state: State, args: Any) -> None:

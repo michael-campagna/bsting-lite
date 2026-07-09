@@ -128,7 +128,9 @@ edge/divertor-detachment-style physics is ever brought into scope.
 `grid/geometry.py` and `fci/transform.py`. `io/output.py` writes
 hermes-3-style `BOUT.dmp.0.nc` + `BOUT.inp`/`BOUT.settings` output so a
 bsting_rf run directory is directly readable by `xhermes`/`xbout` (see
-2026-07-08 change log entry).
+2026-07-08 change log entry), including `phi` (re-solved from the saved
+Vort/pressure trajectory, since it isn't part of the integrated State --
+see the 2026-07-09 task #50 change log entry).
 
 ## Current priority order (per user direction, 2026-07-05; updated 2026-07-06)
 
@@ -207,6 +209,38 @@ Alternative boundary conditions and alternative anomalous-diffusion
 variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
+
+- **2026-07-09 (still later, task #50): `phi` added to the output
+  writer**. `phi` was deliberately deferred when `io/output.py` was first
+  built -- it isn't part of the integrated `State` pytree at all (see
+  `physics/state.py`'s module docstring: it's recomputed inside
+  `build_rhs`'s `rhs()` every call, never returned), so a saved trajectory
+  never carries it. Added `physics/rhs.py::compute_phi_trajectory`, which
+  recovers it after the fact by re-running the exact same `pi_hat` +
+  `solve_phi` calls the RHS uses internally (same Laplacian factorization,
+  just built once and applied per saved snapshot instead of per RHS call)
+  -- not a re-derivation. `io/output.py::_species_fields` now writes it
+  with explicit attrs matching a real hermes-3 dump's own `phi` variable
+  exactly (confirmed directly: `conversion == Tnorm`, `units "V"`,
+  `source "vorticity"`), the same approach already used for `Vort`.
+
+  Extended `test_output_writer_xhermes_roundtrip.py` to check `phi`, which
+  surfaced a real, previously-unknown quirk (not a bsting_rf bug): real
+  hermes-3 dumps `phi` as **exactly 0.0 everywhere at t_index=0** --
+  confirmed directly, the same class of "t=0 in the dump isn't the true
+  initial-condition value" issue this project has already run into with
+  `ddt()` (`phi` is an `outputVars()`-only diagnostic, never solved for
+  the actual t=0 state, only computed starting from the first real RHS
+  evaluation onward). bsting_rf's own `compute_phi_trajectory` *does*
+  solve it at t=0 (there's no reason not to, and no reason to replicate
+  hermes-3's placeholder), so the test now compares only at t_index>=1 --
+  confirmed separately that bsting_rf's own t=0 phi is within ~0.1% of
+  hermes-3's own t=1 phi (computed from the barely-evolved t=1 state),
+  good independent evidence the solve itself is correct. Passes at
+  1e-6 relative (this project's established Laplacian/vorticity precision
+  bar -- see `laplacian_ny16`/`vorticity_ny16` -- not machine precision,
+  since this is a genuine re-solve, not a pass-through value like N/NV/P/
+  Vort). Full regression suite: 123 passed, 0 failed.
 
 - **2026-07-09 (yet later, task #47): long-run trajectory stability
   check** (`trajectory_all_physics_curved_with_sheath_long`) -- task list
