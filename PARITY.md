@@ -54,7 +54,7 @@ Status legend:
 
 | hermes-3 component | Status | Notes |
 |---|---|---|
-| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to genuine machine precision (~1e-14) **on a flat straight-slab grid** (`tests/validation_runs/neutral_mixed_ny32`). **On a curved grid** (`neutral_mixed_curved`), root-caused 2026-07-09 (task #52): actual precision is ~1e-12 absolute (1.85e-12 worst case) — three orders of magnitude better than the previously-accepted, never-actually-measured `< 1e-8` bound, but not the same genuine machine precision the flat grid reaches. Evidence points to floating-point cancellation in the finite-volume perpendicular-diffusion stencil (`div_a_grad_perp_fv`, shared with `anomalous_diffusion_3d`) when the local diffusion coefficient is large (`Dnn~558` at the worst point, vs the O(1) coefficients this stencil is validated against elsewhere) — not a formula/ordering mismatch like every other curved-grid bug this project has found and fixed, though not proven via direct hermes-3 C++ instrumentation either (see `neutral_mixed_curved/metadata.json`'s `follow_up_2026_07_09` for the full investigation and why it wasn't chased further). Test tolerance tightened from `1e-8` to `5e-12` accordingly. **Wired into `physics/rhs.py::build_rhs` 2026-07-09** via `SpeciesConfig.neutral_mixed` (dispatched in `_finally_pass`, replacing evolve_density/momentum/pressure for that species) — previously only ever called standalone in its own parity tests. Validated end-to-end composed with collisions/vorticity/sheath/diamagnetic-drift/reactions/recycling (`tests/validation_runs/combined_edge_physics_curved`); that combined run's own larger ~1e-10/0.25%-relative floor is a *different*, inherited effect (compounding with collisions/reactions' own less-precise inputs), not this same intrinsic stencil floor. |
+| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to genuine machine precision (~1e-14) **on a flat straight-slab grid** (`tests/validation_runs/neutral_mixed_ny32`). **On a curved grid** (`neutral_mixed_curved`), root-caused 2026-07-09 (task #52): actual precision is ~1e-12 absolute (1.85e-12 worst case) — three orders of magnitude better than the previously-accepted, never-actually-measured `< 1e-8` bound, but not the same genuine machine precision the flat grid reaches. **Closed out 2026-07-09 (task #53)**: a direct source comparison against hermes-3's own `FCI::dagp_fv` found an exact formula match (ruling out a porting bug), so the residual is ordinary float64 non-associativity between two independent implementations, amplified by a locally large diffusion coefficient (`Dnn~558`, uniform across the domain) and, likely, this grid's own metric factors varying near the edge — not a formula/ordering mismatch like every other curved-grid bug this project has found and fixed (see `neutral_mixed_curved/metadata.json`'s `task_53_follow_up_2026_07_09`). Test tolerance tightened from `1e-8` to `5e-12` accordingly. **Wired into `physics/rhs.py::build_rhs` 2026-07-09** via `SpeciesConfig.neutral_mixed` (dispatched in `_finally_pass`, replacing evolve_density/momentum/pressure for that species) — previously only ever called standalone in its own parity tests. Validated end-to-end composed with collisions/vorticity/sheath/diamagnetic-drift/reactions/recycling (`tests/validation_runs/combined_edge_physics_curved`); that combined run's own larger ~1e-10/0.25%-relative floor is a *different*, inherited effect (compounding with collisions/reactions' own less-precise inputs), not this same intrinsic stencil floor. |
 | `neutral_boundary.cxx` | ⏸️ | Alternate neutral boundary condition |
 | `recycling.cxx`, `recycling_fci.cxx` | 🟡 | `physics/recycling.py`, wired via `SpeciesConfig.recycle_multiplier`/`recycle_energy_eV` + `config.include_target_recycling` (needs `include_sheath_boundary_parallel=True`). **Target-recycling branch only**: `RecyclingFCI::transform()` in the real C++ never actually computes `sol_recycle`/`pfr_recycle`/`neutral_pump` (declared, diagnosed, but dead code) — and no real FCI/stellarator example uses this component at all (confirmed by grepping every `examples/{fci,stellarator}/*/BOUT.inp`); the only real FCI-mode reference, `tests/integrated/1D-sheathtest-recycling-fci`, itself only sets `target_recycle`. Validated exactly (`~0.0`) against hermes-3's own `S{to}_target_recycle`/`E{to}_target_recycle` diagnostic channels (`tests/validation_runs/recycling_target_ny32`), plus a combined check that it composes correctly with `sheath_boundary_parallel` in the same `rhs()` call. |
 
@@ -209,6 +209,80 @@ Alternative boundary conditions and alternative anomalous-diffusion
 variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
+
+- **2026-07-09 (latest, task #48, reduced scope): production-scale grid
+  attempt found a real integrator scaling problem, not the RHS**. Per user
+  direction (a minimal, few-timestep pass rather than the plan's full M4
+  scope), ran bsting_rf's combined physics (h+, e, collisions, vorticity,
+  sheath_boundary_parallel, diamagnetic_drift_fci) on a real 34x60x64 FCI
+  grid (`eos_g2000/eos_fci_close_34_60_64.nc`, Eos equilibrium, found
+  already-generated under zoidberg's own equilibria directory) -- ny=60
+  is 6x the largest ny (10) this project has validated against anywhere
+  before. A genuine ~260x64x256 grid appeared to already be generating in
+  a separate, long-running SLURM job at the time (consistent with the
+  user having `generate_grid.py` open) -- not duplicated here.
+
+  **Finding**: the RHS pipeline itself scales cleanly -- `build_rhs`
+  (including the dense per-y-plane Laplacian factorization) took 2.8s,
+  and a single `rhs()` evaluation 0.3s steady-state, both unremarkable.
+  The real problem is specifically in `integrate/diffrax_backend.py`'s
+  Kvaerno5+GMRES implicit path: `diffrax.diffeqsolve` for even a single
+  step either took 30+ minutes to compile without finishing (a second
+  attempt, unbuffered and without `jax.profiler.trace`, was manually
+  cancelled at that point) or crashed with `CUDA_ERROR_ILLEGAL_ADDRESS`
+  during `jit_diffeqsolve` (a first attempt, wrapped in
+  `jax.profiler.trace`, crashed after ~14 minutes with no timing data
+  surviving since Python's default stdout buffering lost everything not
+  yet flushed). Not confirmed whether these are the same underlying issue
+  or two different ones (profiler-induced instability vs. a genuine
+  compile/runtime blowup) -- filed as task #54 rather than chased further
+  in this pass, per the user's own "minimal" scope request having already
+  been substantially exceeded by the investigation itself.
+
+  Consequences for other tasks: the M4 milestone's full scope (a real
+  `jax.profiler` trace, a documented steps/second figure, a measured
+  optimization) was not reached. `io/output.py`'s `phi`-writing code
+  (task #50) could not be exercised at this larger scale either, since no
+  trajectory was ever produced -- it remains validated only at the grids
+  already used throughout this project. Full details in
+  `tests/validation_runs/production_scale_profiling/metadata.json`.
+
+- **2026-07-09 (yet later still, task #53): neutral_mixed's ~1e-12
+  curved-grid floor closed out, without the planned C++ rebuild**. Per
+  user direction to investigate while a production-scale grid run was in
+  progress: task #52 left this flagged as a plausible-but-unproven
+  floating-point-cancellation hypothesis, with the standing plan to
+  confirm it via direct hermes-3 C++ instrumentation (this project's
+  usual bar for calling something a real bug vs. an accepted floor). That
+  turned out to be unnecessary -- a direct, line-by-line comparison of
+  `operators/perpendicular.py::div_a_grad_perp_fv` against hermes-3's own
+  `div_ops.cxx::FCI::dagp_fv` (`xflux`/`zflux`/the flux-divergence
+  scatter-assembly) found every term matches exactly, and both
+  implementations read the identical `fac_XX`/`XZ`/`ZX`/`ZZ`/`volume`
+  values from the same grid file (neither side recomputes them
+  independently) -- ruling out a formula/porting bug with high
+  confidence, no rebuild needed.
+
+  This also **corrected** part of task #52's own hypothesis: the residual's
+  spatial pattern (flat ~2.2e-13 for x=3..23, growing to ~1e-12 for
+  x=24..32) was attributed to `Dnn`'s large magnitude (~558 at the worst
+  point) -- checked directly and `Dnn` is actually essentially **flat**
+  across the whole domain (561.8 at x=3 to 560.4 at x=32, no jump at
+  x=24). The large-`Dnn` explanation still accounts for why the *overall*
+  floor is ~1e-12 rather than ~1e-16 (a large coefficient inflates flux
+  magnitudes everywhere, amplifying ordinary rounding noise in the much
+  smaller divergence), but not the specific x=24..32 growth -- more
+  likely tied to this grid's own metric factors varying near the edge,
+  consistent with the project's own earlier, independent finding
+  (2026-07-06 metric-trust entry) that this class of curved production
+  grid has metric terms varying by up to 100%+ near the boundary. Not
+  chased further (would need `fac_XX`/`XZ`'s own x-profile directly) --
+  an exact formula match plus a well-understood large-coefficient/
+  large-metric-variation mechanism is a sufficient, honest explanation
+  for a floor that isn't blocking anything. Full details in
+  `neutral_mixed_curved/metadata.json`'s `task_53_follow_up_2026_07_09`.
+  Task #53 closed; no code changes needed (the 5e-12 tolerance set in
+  task #52 stands).
 
 - **2026-07-09 (still later, task #50): `phi` added to the output
   writer**. `phi` was deliberately deferred when `io/output.py` was first
