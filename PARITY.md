@@ -73,7 +73,7 @@ Status legend:
 | `diamagnetic_drift_fci.cxx` | ✅ | `physics/drifts.py::diamagnetic_drift_sources`, validated to machine precision (`tests/validation_runs/diamagnetic_drift_ny16`) |
 | `diamagnetic_drift.cxx` (non-FCI) | ⏸️ | Tokamak-only variant, not relevant |
 | ExB drift (built into evolve_density/momentum/pressure) | ✅ | `physics/drifts.py::exb_advection_term`/`exb_parallel_force`, validated both with a prescribed Phi (`tests/validation_runs/exb_drift_ny32`, via hermes-3's `adhoc_potential`) and self-consistently via vorticity (`tests/validation_runs/vorticity_ny16`) |
-| `vorticity.cxx` — Laplacian invert (Vort → phi) | ✅ | `operators/laplacian.py`, validated to ~1.5e-8 relative (`tests/validation_runs/laplacian_ny16`) — the numerical engine |
+| `vorticity.cxx` — Laplacian invert (Vort → phi) | ✅ | `operators/laplacian.py`, validated to ~1.5e-8 relative (`tests/validation_runs/laplacian_ny16`) — the numerical engine. **Two swappable methods** (2026-07-09, task #55/#56): `method="dense"` (default) is this BOUT-dev-ported, non-symmetric discretization above, kept exactly as-is for hermes-3 validation; `method="variational"` is a new energy-functional/matrix-free-CG alternative (`energy_functional`/`solve_laplacian_variational`), symmetric by construction, with no large closed-over dense factorization — selected via `RunConfig.vorticity_laplacian_method`/`physics/vorticity.py::solve_phi(method=...)`. See changelog entry below for validation/benchmark results. |
 | `vorticity.cxx` — own `ddt(Vort)` equation | ✅ | `physics/vorticity.py`, wired into `physics/rhs.py` via `config.include_vorticity`. Real defaults ported: diamagnetic (Arakawa-bracket form) + its species energy_source correction, ExB advection of Vort itself, parallel current from species momentum. Validated end-to-end through `build_rhs` to ~1e-9–1e-12 (`tests/validation_runs/vorticity_ny16`). `phi_dissipation` (default true) confirmed a genuine no-op for FCI meshes (`tests/validation_runs/vorticity_phi_dissipation_ny16`) — not implemented since it can't contribute. **Not ported** (real default-*off* numerical terms): viscosity, viscosity_par, hyper-viscosity, collisional_friction, vort_dissipation, phi_sheath_dissipation, damp_core_vorticity, split_n0, phi_boundary_relax, sheath_boundary (radial). Apar/Apar_flutter electromagnetic corrections also not ported — see `electromagnetic.cxx` row. |
 | `polarisation_drift.cxx` | ⏸️ | Investigated (2026-07-06): an *alternative*, non-Boussinesq polarisation-current treatment (its own `phi_pol` Laplacian solve, using real per-point mass density instead of vorticity's constant `average_atomic_mass` approximation). Only used in hermes-3's own tokamak examples (`blob2d-vpol`, `tcv-x21`, `tokamak/turbulence`) — all non-FCI (`type = identity`/`shifted`). Never used in any FCI/stellarator example. Recommend deprioritizing pending a specific need. |
 | `relax_potential.cxx` | ⏸️ | Investigated (2026-07-06): an *alternative numerical method* for the same Phi physics vorticity.cxx already solves directly — relaxes Phi via pseudo-time-stepping instead of a direct Laplacian invert each step (same `exb_advection`/`diamagnetic`/`diamagnetic_polarisation` options as vorticity.cxx, not new physics). Only used in one tokamak example (`tokamak/recycling-dthe-drifts`, non-FCI, `type = shifted`). Recommend deprioritizing — redundant with the already-validated direct invert unless that proves too stiff/expensive in practice (a performance concern, not a missing-physics one). |
@@ -215,7 +215,76 @@ variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
 
-- **2026-07-09 (latest still, task #51): end-to-end CLI run driver**.
+- **2026-07-09 (latest, task #55/#56/#57/#58): swappable energy-functional/
+  matrix-free-CG Laplacian solve**. User's own proposal: minimize the
+  discrete energy `H(phi) = sum sqrt(g) dx dz [ (C/2) g^ij d_i(phi)
+  d_j(phi) + Omega*phi ]` via `jax.grad`, solve the zero-gradient point
+  with matrix-free CG. Built as a genuinely swappable *alternative* to the
+  existing dense-factorization solve (kept exactly as-is, unchanged, as
+  the hermes-3 validation baseline) rather than a replacement --
+  `operators/laplacian.py::energy_functional`/`solve_laplacian_
+  variational`, selected via `RunConfig.vorticity_laplacian_method`
+  (`"dense"` default / `"variational"`) and `physics/vorticity.py::
+  solve_phi(method=...)`, threaded through `physics/rhs.py::build_rhs`/
+  `compute_phi_trajectory`.
+
+  Two real implementation issues found and fixed along the way, both
+  confirmed empirically, not assumed: (1) a naive centered-difference
+  (stride-2) discretization of the gradient-squared energy has an *exact*
+  checkerboard null mode on z (periodic, even nz on every grid used so
+  far) -- fixed by building the energy density from adjacent-cell
+  (stride-1, face-centered) differences instead, the standard fix for this
+  class of problem. (2) guard-cell geometry can be numerically extreme
+  (confirmed: `J` ~1e10 in a guard cell vs O(1) at every interior point on
+  a real test grid) -- naively averaging it onto a boundary-adjacent
+  face's weight made the energy sum catastrophically ill-conditioned in a
+  compilation-dependent way (same inputs, sometimes converged, sometimes
+  didn't, depending on unrelated code nearby in the same script -- a real
+  scare during debugging before the root cause was found). Fixed by never
+  reading raw geometry at a guard-cell x-index: clamp to the nearest
+  interior index first.
+
+  **Validated against this project's own existing dense solve** (not raw
+  hermes-3 -- these are two different discretizations of the same PDE, not
+  expected to agree to machine precision), on two real grids
+  (`tests/parity/test_laplacian_variational_vs_dense.py`): ~48% max
+  relative disagreement on `vorticity_ny16`'s flat MMS grid (only 4 free
+  x-points after `mxg=2` guard cells -- a very coarse grid in x), ~7.9% on
+  `vorticity_curved`'s real curved W7-X grid (32 free x-points). Agreement
+  improving ~6x as the grid refines (measured, not assumed) is itself
+  evidence this is a genuine, shrinking discretization-difference floor,
+  not a bug -- corroborated by checking the disagreement is smoothly
+  spread across the whole interior-x range on the curved grid (not
+  concentrated at the boundary, which would suggest the two methods'
+  differing sub-grid-cell Dirichlet-boundary placement dominates the
+  result -- it doesn't).
+
+  **Benchmarked on a real A100 GPU** (`bsting_rf/cluster/
+  bench_laplacian_variational.py`, via `srun -p gpu`) at the same two
+  resolutions, warm/jitted per-call timing after any one-time setup:
+
+  | grid | dense: one-time factorize | dense: per-call solve | variational: per-call solve (CG) |
+  |---|---|---|---|
+  | flat 8x32x4 | 1.71s | 0.088ms | 0.543ms (~6x slower) |
+  | curved 36x8x128 | 1.91s | 1.04ms | 19.5ms (~19x slower) |
+
+  **Honest finding, not the hoped-for result**: the variational method is
+  *not* faster in raw per-call solve throughput -- it's slower, and the
+  slowdown factor *grows* with grid size (~6x at the small grid, ~19x at
+  the real curved grid), since CG needs multiple iterations per solve
+  while the dense method's precomputed inverse reduces every later solve
+  to a single batched matmul. Its actual value is structural, not raw
+  speed: it has no large closed-over dense factorization at all (the
+  dense method's one-time factorize step *is* exactly the ~2.45GB closure
+  task #54 found breaks `diffrax.diffeqsolve`'s tracing at scale) --
+  expected to let `diffrax` actually complete tracing/compilation on a
+  production-scale grid where the dense method currently hangs/crashes,
+  at the cost of a slower per-step vorticity solve during integration.
+  This direct fix has not yet been confirmed by actually re-running task
+  #54/#55's own failing large-grid diffrax case with `method="variational"`
+  -- recommended next step before closing task #55.
+
+- **2026-07-09 (task #51): end-to-end CLI run driver**.
   `bsting_rf/cli/run.py` -- the first genuine cold-start path in this
   project: `BOUT.inp` in, `xhermes`-readable output out, via bsting_rf's
   own `config/loader.py` + `physics/rhs.py::build_rhs` +

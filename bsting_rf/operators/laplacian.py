@@ -61,6 +61,47 @@ single Krylov solve over the whole flattened problem converges to the same
 per-block solutions correctly (just less optimally-tuned than per-block
 restarts would be) -- simpler to implement, revisit with an explicit vmap
 only if convergence in practice needs per-plane tuning.
+
+**Swappable alternative -- energy-functional / matrix-free CG (added for
+task #55)**: everything above (``apply_laplacian`` and its dense
+per-plane factorization) is kept exactly as-is, unchanged, since real
+hermes-3 validation depends on matching this specific discretization.
+``energy_functional``/``solve_laplacian_variational`` below solve the
+*same continuum equation* -- ``Div_perp(C*Grad_perp(x)) = Omega`` (the
+conservative/self-adjoint form the module docstring above already
+identifies as mathematically equivalent to BOUT-dev's expanded form) --
+via a genuinely different route: build the discrete energy ``H(x) =
+sum sqrt(g) dx dz [ (C/2) g^ij d_i(x) d_j(x) + Omega*x ]`` and find its
+zero-gradient point with matrix-free CG (``jax.grad``/``jax.scipy.
+sparse.linalg.cg``, no matrix ever assembled or factored). Since ``H`` is
+exactly quadratic, its Hessian (the CG matvec) is symmetric *by
+construction* -- unlike ``apply_laplacian``, which this docstring's own
+analysis (see ``factorize_laplacian_per_plane``) shows is genuinely
+non-normal. This means the two methods are different discretizations of
+the same PDE: expected to agree to a few significant digits on a real
+curved grid, not machine precision (see
+tests/parity/test_laplacian_variational_vs_dense.py for the actually
+measured agreement). The upside: no large dense per-plane factorization
+closed over by ``build_rhs`` -- exactly the ~2.45GB closure that made
+``diffrax.diffeqsolve``'s tracing hang/crash at scale (task #54/#55).
+
+Discretization note: the energy density's cross (``g13``) term needs
+*both* dphidx and dphidz at the same location. Using a plain centered
+difference (stride-2, e.g. ``(x[i+1]-x[i-1])/(2*dx)``) for this would
+introduce an *exact* null mode -- a checkerboard pattern alternating
+sign every grid point has zero stride-2 derivative everywhere (its
+stride-2 neighbors are always the same value), so on z (periodic, even
+nz on every grid used so far) that mode would carry exactly zero energy
+regardless of amplitude, making the discrete Hessian singular along that
+direction and leaving CG without a well-posed problem. Fixed by building
+the energy density at x-faces (adjacent-cell, stride-1: ``x[i+1]-x[i]``)
+for *both* dphidx and dphidz (the latter averaged from each flanking
+column's own stride-1 z-difference) -- a checkerboard pattern has a
+*large* stride-1 difference, so this discretization assigns it real
+(large, not small) energy, exactly the opposite of the stride-2 case.
+Standard fix for this class of problem (equivalent to how finite-element/
+graph-Laplacian stiffness matrices are always built from edge, not
+skip-one, differences).
 """
 
 from __future__ import annotations
@@ -70,6 +111,7 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from bsting_rf.grid.geometry import Geometry
 from bsting_rf.operators.perpendicular import _roll_z_down, _roll_z_up, _shift_x_down, _shift_x_up
@@ -365,3 +407,141 @@ def solve_laplacian_per_plane(
             )
         )
     return jnp.concatenate(planes, axis=1)
+
+
+def dirichlet_x_boundary_mask(nx: int, mxg: int) -> jnp.ndarray:
+    """``True`` at every x-index this project's boundary convention treats
+    as a guard cell (see ``apply_laplacian``'s 4-boundary-row convention).
+    The default mask for ``solve_laplacian_variational``: Dirichlet(0) on
+    both x-boundaries, z left entirely free -- matches the boundary
+    condition every currently-validated real FCI/stellarator example
+    actually needs (see this module's own docstring; neither real example
+    that uses vorticity sets a genuine Neumann flag). Shape ``(nx, 1, 1)``,
+    broadcastable against any ``(nx, ny, nz)`` field."""
+    ix = jnp.arange(nx)
+    return ((ix < mxg) | (ix >= nx - mxg))[:, None, None]
+
+
+def energy_functional(
+    phi: jnp.ndarray,
+    C: jnp.ndarray,
+    Omega: jnp.ndarray,
+    geometry: Geometry,
+    is_dirichlet: jnp.ndarray,
+    dirichlet_value: jnp.ndarray | float = 0.0,
+) -> jnp.ndarray:
+    """``H(phi) = sum sqrt(g) dx dz [ (C/2) g^ij d_i(phi) d_j(phi) +
+    Omega*phi ]`` -- the user-proposed energy functional (``E_i =
+    Grad_perp(phi)_i``, sign dropped since it's squared), discretized so
+    its Euler-Lagrange equation is ``Div_perp(C*Grad_perp(phi)) = Omega``
+    (see module docstring for why this is the same continuum equation
+    ``apply_laplacian`` solves, and for the stride-1/face-centered
+    discretization choice that avoids an exact checkerboard null mode).
+
+    Dirichlet points (``is_dirichlet``, e.g. ``dirichlet_x_boundary_mask``'s
+    output) are pinned to ``dirichlet_value`` before the energy is
+    evaluated: ``jnp.where``'s own gradient rule already gives exactly
+    zero gradient w.r.t. ``phi`` at those positions, for *any* real value
+    there -- which is precisely "not a free variable". No Neumann-specific
+    code exists anywhere in this function: every non-Dirichlet point is
+    simply left free, and the zero-flux natural boundary condition falls
+    out of unconstrained energy minimization by construction (the
+    calculus-of-variations property this whole approach is built on).
+    """
+    phi_full = jnp.where(is_dirichlet, dirichlet_value, phi)
+
+    # Guard-cell geometry can be numerically extreme (confirmed empirically:
+    # J ~1e10 in a guard cell on a real test grid here, vs O(1) at every
+    # interior point) -- physically meaningless since nothing else in this
+    # project reads geometry there either (see this project's own
+    # established interior_x convention), but averaging it straight onto a
+    # boundary-adjacent face's weight/metric (as a naive `0.5*(a +
+    # shift_x_up(a))` would) makes that one face's contribution to the
+    # energy sum astronomically large relative to every other term --
+    # confirmed to make grad-based CG numerically unstable in practice
+    # (silently compilation-dependent: sometimes converges, sometimes
+    # doesn't, in a way that traces back exactly to this cancellation).
+    # Fixed by never reading raw geometry at a guard-cell x-index at all --
+    # clamp to the nearest interior index first, a standard (and, since
+    # each affected face's weight is itself O(dx) small, O(dx)-accurate)
+    # substitute.
+    nx = phi_full.shape[0]
+    mxg = geometry.mxg
+    # A plain numpy (not jnp) index array: nx/mxg are both static Python ints
+    # here, and geometry.g11 etc. are themselves plain numpy arrays -- using
+    # jnp.arange/jnp.clip would produce a traced value even though the
+    # result is fully static, which numpy's fancy indexing can't accept.
+    safe_ix = np.clip(np.arange(nx), mxg, nx - mxg - 1)
+    dx, dz = jnp.asarray(geometry.dx)[safe_ix], jnp.asarray(geometry.dz)[safe_ix]
+    C_safe = jnp.asarray(C)[safe_ix]
+    g11, g13, g33, J = (
+        jnp.asarray(geometry.g11)[safe_ix], jnp.asarray(geometry.g13)[safe_ix],
+        jnp.asarray(geometry.g33)[safe_ix], jnp.asarray(geometry.J)[safe_ix],
+    )
+
+    dphidx_face = (_shift_x_up(phi_full) - phi_full) / dx  # at face (x, x+1), stride 1
+    dphidz_here = (_roll_z_up(phi_full) - phi_full) / dz  # at face (z, z+1), stride 1, this column
+    dphidz_face = 0.5 * (dphidz_here + _shift_x_up(dphidz_here))  # averaged onto the x-face
+
+    C_face = 0.5 * (C_safe + _shift_x_up(C_safe))
+    g11_face = 0.5 * (g11 + _shift_x_up(g11))
+    g13_face = 0.5 * (g13 + _shift_x_up(g13))
+    g33_face = 0.5 * (g33 + _shift_x_up(g33))
+    weight_face = 0.5 * (J + _shift_x_up(J)) * dx * dz
+
+    quad_density = 0.5 * C_face * (
+        g11_face * dphidx_face**2
+        + 2.0 * g13_face * dphidx_face * dphidz_face
+        + g33_face * dphidz_face**2
+    )
+    quad_energy = jnp.sum(quad_density * weight_face)
+
+    linear_density = Omega * phi_full * J * dx * dz
+    linear_energy = jnp.sum(jnp.where(is_dirichlet, 0.0, linear_density))
+    return quad_energy + linear_energy
+
+
+def solve_laplacian_variational(
+    Omega: jnp.ndarray,
+    C: jnp.ndarray,
+    geometry: Geometry,
+    is_dirichlet: jnp.ndarray | None = None,
+    dirichlet_value: jnp.ndarray | float = 0.0,
+    x0: jnp.ndarray | None = None,
+    tol: float = 1e-8,
+    atol: float = 1e-12,
+    maxiter: int | None = None,
+) -> jnp.ndarray:
+    """Solves ``Div_perp(C*Grad_perp(phi)) = Omega`` for ``phi`` via
+    matrix-free CG on the gradient of ``energy_functional`` -- the
+    swappable alternative to ``solve_laplacian``/``solve_laplacian_per_
+    plane``/``apply_laplacian_factorization`` requested for task #55 (see
+    module docstring for the full derivation/rationale).
+
+    ``H`` is exactly quadratic in ``phi``: ``H(v) = 0.5*v^T A v + c^T v``
+    for some fixed symmetric ``A``/vector ``c``, so ``grad(H)(v) = A v +
+    c`` -- evaluating this at ``v=0`` gives exactly ``c`` (no need to
+    build ``A``/``c`` as separate functions), and ``grad(H)(v) - c`` gives
+    exactly ``A v`` for any ``v`` -- a genuine matrix-free matvec, no
+    Jacobian ever materialized. CG then solves ``A phi = -c``.
+
+    No large closed-over dense factorization here at all (contrast
+    ``factorize_laplacian_per_plane``) -- ``geometry``/``C`` are the only
+    things this closes over, and both are already closed over by
+    ``build_rhs`` regardless of which Laplacian method is selected.
+    """
+    if is_dirichlet is None:
+        nx = Omega.shape[0]
+        is_dirichlet = jnp.broadcast_to(dirichlet_x_boundary_mask(nx, geometry.mxg), Omega.shape)
+
+    grad_H = jax.grad(
+        lambda v: energy_functional(v, C, Omega, geometry, is_dirichlet, dirichlet_value)
+    )
+    zeros = jnp.zeros_like(Omega)
+    c = grad_H(zeros)
+    matvec = lambda v: grad_H(v) - c
+    b = -c
+    if x0 is None:
+        x0 = zeros
+    solution, _ = jax.scipy.sparse.linalg.cg(matvec, b, x0=x0, tol=tol, atol=atol, maxiter=maxiter)
+    return jnp.where(is_dirichlet, dirichlet_value, solution)

@@ -180,6 +180,22 @@ class RunConfig:
     vorticity_gmres_atol: float = 1e-14
     vorticity_gmres_restart: int = 20
     vorticity_gmres_maxiter: int | None = None
+    # Which Laplacian-invert discretization physics/vorticity.py::solve_phi
+    # uses (task #55): "dense" (default) is the BOUT-dev-ported, hermes-3-
+    # matching discretization above, kept exactly as-is for validation
+    # against real hermes-3. "variational" is the energy-functional/
+    # matrix-free-CG alternative (operators/laplacian.py::solve_laplacian_
+    # variational) -- a different (symmetric-by-construction) discretization
+    # of the same continuum equation, expected to agree with "dense" to a
+    # few significant digits, not machine precision, but with no large
+    # dense per-plane factorization closed over by build_rhs (see task #54's
+    # diffrax-tracing scaling problem). vorticity_cg_* below are this
+    # method's own CG tolerances; vorticity_gmres_* above are ignored when
+    # this is "variational".
+    vorticity_laplacian_method: str = "dense"
+    vorticity_cg_tol: float = 1e-8
+    vorticity_cg_atol: float = 1e-12
+    vorticity_cg_maxiter: int | None = None
 
     def validate(self) -> None:
         """Raises ``config.components.IncompatibleComponentsError`` if

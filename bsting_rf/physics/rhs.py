@@ -930,8 +930,12 @@ def build_rhs(
     # geometry/fv_geometry themselves) rather than re-solved from scratch
     # every rhs() call. See physics/vorticity.py::solve_phi and
     # operators/laplacian.py::factorize_laplacian_per_plane's docstrings.
+    # Only built for method="dense" -- "variational" (task #55) needs no
+    # closed-over factorization at all, which is the whole point of that
+    # method (avoids the large dense-factorization closure that breaks
+    # diffrax's tracing at scale).
     vort_factorization = None
-    if config.include_vorticity:
+    if config.include_vorticity and config.vorticity_laplacian_method == "dense":
         C = config.vorticity_average_atomic_mass / geometry.Bxy**2
         vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
         vort_factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
@@ -955,12 +959,20 @@ def build_rhs(
                 ],
                 config.vorticity_average_atomic_mass,
             )
-            phi = solve_phi(
-                Vort, pih, geometry, config.vorticity_average_atomic_mass,
-                factorization=vort_factorization,
-                tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
-                restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
-            )
+            if config.vorticity_laplacian_method == "variational":
+                phi = solve_phi(
+                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                    method="variational",
+                    tol=config.vorticity_cg_tol, atol=config.vorticity_cg_atol,
+                    maxiter=config.vorticity_cg_maxiter,
+                )
+            else:
+                phi = solve_phi(
+                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                    factorization=vort_factorization,
+                    tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
+                    restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
+                )
             _apply_exb_drift(working, config, geometry, transform, phi)
         elif config.drift.enable_exb_drift:
             phi = state["fields"]["phi"]
@@ -1028,14 +1040,23 @@ def compute_phi_trajectory(geometry: Geometry, config: RunConfig, trajectory: St
     pressures_traj = {sp.name: jnp.asarray(trajectory["species"][sp.name]["pressure"]) for sp in charged}
 
     C = config.vorticity_average_atomic_mass / geometry.Bxy**2
-    vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
-    factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
+    factorization = None
+    if config.vorticity_laplacian_method != "variational":
+        vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
+        factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
 
     def _phi_at(Vort_t, pressures_t):
         pih = pi_hat(
             [(pressures_t[sp.name], sp.charge, sp.AA) for sp in charged],
             config.vorticity_average_atomic_mass,
         )
+        if config.vorticity_laplacian_method == "variational":
+            return solve_phi(
+                Vort_t, pih, geometry, config.vorticity_average_atomic_mass,
+                method="variational",
+                tol=config.vorticity_cg_tol, atol=config.vorticity_cg_atol,
+                maxiter=config.vorticity_cg_maxiter,
+            )
         return solve_phi(
             Vort_t, pih, geometry, config.vorticity_average_atomic_mass,
             factorization=factorization,

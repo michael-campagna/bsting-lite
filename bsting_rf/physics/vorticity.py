@@ -75,6 +75,7 @@ from bsting_rf.operators.laplacian import (
     apply_laplacian_factorization,
     build_laplacian_coeffs,
     solve_laplacian_per_plane,
+    solve_laplacian_variational,
 )
 from bsting_rf.operators.parallel import div_par_single
 from bsting_rf.operators.perpendicular import arakawa_bracket, bracket_std
@@ -101,20 +102,39 @@ def solve_phi(
     average_atomic_mass: float = 1.0,
     x0: jnp.ndarray | None = None,
     factorization: LaplacianFactorization | None = None,
+    method: str = "dense",
     **gmres_kwargs,
 ) -> jnp.ndarray:
     """Returns phi. ``pi_hat_field`` is ``pi_hat(...)``'s output, or 0.0 if
     ``diamagnetic_polarisation`` is off.
 
-    ``factorization`` (optional): a precomputed ``LaplacianFactorization``
-    (``operators/laplacian.py::factorize_laplacian_per_plane``), built
-    once from this same ``geometry``/``average_atomic_mass`` and reused
-    across every call -- the operator doesn't depend on ``Vort`` at all,
-    only the right-hand side does, so there's no need to re-solve from
-    scratch every time. ``physics/rhs.py::build_rhs`` builds this once and
-    passes it in; falls back to the (much slower on a real curved grid --
-    see PARITY.md's 2026-07-06 entry) iterative per-call solve when not
-    given, e.g. for direct/standalone use.
+    ``method`` (default ``"dense"``): which Laplacian-invert discretization
+    to use for ``phi + pi_hat_field``'s equation:
+
+    - ``"dense"``: the BOUT-dev-ported discretization
+      (``operators/laplacian.py::apply_laplacian``) -- keep using this for
+      any hermes-3 validation, since it's the discretization that
+      actually matches real hermes-3 numbers. ``factorization`` (optional):
+      a precomputed ``LaplacianFactorization``
+      (``operators/laplacian.py::factorize_laplacian_per_plane``), built
+      once from this same ``geometry``/``average_atomic_mass`` and reused
+      across every call -- the operator doesn't depend on ``Vort`` at all,
+      only the right-hand side does, so there's no need to re-solve from
+      scratch every time. ``physics/rhs.py::build_rhs`` builds this once
+      and passes it in; falls back to the (much slower on a real curved
+      grid -- see PARITY.md's 2026-07-06 entry) iterative per-call solve
+      when not given, e.g. for direct/standalone use.
+    - ``"variational"``: the energy-functional/matrix-free-CG
+      discretization (``operators/laplacian.py::solve_laplacian_
+      variational``, task #55) -- a genuinely different (symmetric by
+      construction) discretization of the same continuum equation.
+      Expected to agree with ``"dense"`` to a few significant digits, not
+      machine precision (see tests/parity/
+      test_laplacian_variational_vs_dense.py). Has no large closed-over
+      dense factorization at all, which is what actually fixes task #54's
+      diffrax-tracing scaling problem -- ``factorization``/``gmres_kwargs``
+      (restart) are ignored for this method; pass ``tol``/``atol``/
+      ``maxiter`` (CG's own) via ``gmres_kwargs`` instead.
     """
     b = Vort * geometry.Bxy**2 / average_atomic_mass
     mxg, nx = geometry.mxg, Vort.shape[0]
@@ -122,7 +142,11 @@ def solve_phi(
     boundary_rows = (ix == mxg - 1) | (ix == mxg - 2) | (ix == nx - mxg) | (ix == nx - mxg + 1)
     b = jnp.where(boundary_rows, 0.0, b)
 
-    if factorization is not None:
+    if method == "variational":
+        C = average_atomic_mass / geometry.Bxy**2
+        cg_kwargs = {k: v for k, v in gmres_kwargs.items() if k in ("tol", "atol", "maxiter")}
+        phi_plus_pi = solve_laplacian_variational(Vort, C, geometry, x0=x0, **cg_kwargs)
+    elif factorization is not None:
         phi_plus_pi = apply_laplacian_factorization(b, factorization)
     else:
         C = average_atomic_mass / geometry.Bxy**2
