@@ -1,12 +1,13 @@
-"""One-off benchmark script for task #58: dense (factorized) vs
-variational (matrix-free CG) Laplacian-invert timing at two grid
-resolutions, on real GPU hardware (matching this project's own
-convention that performance numbers come from real SLURM GPU runs, not
-CPU). Not a permanent module -- run via bsting_rf/cluster/run_gpu.sbatch
-or srun, see PARITY.md's task #55/#58 entry for the recorded results.
+"""One-off benchmark script for task #58/#61/#62: dense (factorized) vs
+variational (Jacobi-preconditioned CG) vs banded Cholesky (task #59) vs
+multigrid-preconditioned CG (task #60) vs Chebyshev-preconditioned CG
+(task #62) Laplacian-invert timing at two grid resolutions, on real GPU
+hardware (matching this project's own convention that performance
+numbers come from real SLURM GPU runs, not CPU). Not a permanent module
+-- run via bsting_rf/cluster/run_gpu.sbatch or srun, see PARITY.md's
+task #55/#58/#59/#60/#61/#62 entries for the recorded results.
 """
 
-import sys
 import time
 
 import jax
@@ -15,7 +16,14 @@ from bsting_rf.config.normalization import Normalization
 from bsting_rf.grid.geometry import build_geometry, normalize_geometry
 from bsting_rf.grid.gridfile import load_raw_grid
 from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.laplacian import build_laplacian_coeffs, factorize_laplacian_per_plane
+from bsting_rf.operators.laplacian import (
+    build_chebyshev_preconditioner,
+    build_laplacian_coeffs,
+    build_multigrid_preconditioner,
+    factorize_laplacian_per_plane,
+    factorize_laplacian_variational_banded,
+    solve_laplacian_variational,
+)
 from bsting_rf.physics.vorticity import pi_hat, solve_phi
 from pathlib import Path
 
@@ -91,6 +99,84 @@ for label, run_dir, grid_name, toroidal_y, norm in CASES:
     log(f"  variational: per-call solve (jitted, warm) = {var_per_call * 1000:.4f}ms")
 
     log(f"  warm per-call speedup (dense/variational): {dense_per_call / var_per_call:.3f}x")
+
+    # --- banded Cholesky (task #59) ---
+    t0 = time.time()
+    banded_factorization = factorize_laplacian_variational_banded(C, geometry)
+    jax.block_until_ready(banded_factorization.Lpacked)
+    t1 = time.time()
+    log(f"  banded: one-time factorize (bandwidth={banded_factorization.bandwidth}) = {t1 - t0:.4f}s")
+
+    solve_banded_jit = jax.jit(
+        lambda Vort, pih: solve_phi(
+            Vort, pih, geometry, 1.0, method="banded", banded_factorization=banded_factorization,
+        )
+    )
+    jax.block_until_ready(solve_banded_jit(Vort, pih))  # compile
+    t0 = time.time()
+    for _ in range(N_REPEAT):
+        phi_b = solve_banded_jit(Vort, pih)
+    jax.block_until_ready(phi_b)
+    t1 = time.time()
+    banded_per_call = (t1 - t0) / N_REPEAT
+    log(f"  banded: per-call solve (jitted, warm, after factorization) = {banded_per_call * 1000:.4f}ms")
+    log(f"  warm per-call speedup (dense/banded): {dense_per_call / banded_per_call:.3f}x")
+
+    # --- multigrid-preconditioned CG (task #60) ---
+    C_arr = 1.0 / geometry.Bxy**2
+    t0 = time.time()
+    mg_preconditioner = build_multigrid_preconditioner(C, geometry, Vort.shape, max_level=1, n_smooth=2)
+    jax.block_until_ready(mg_preconditioner(pih))  # build + one warm-up apply, not timed as "solve"
+    t1 = time.time()
+    log(f"  multigrid: one-time hierarchy build (max_level=1) = {t1 - t0:.4f}s")
+
+    solve_mg_jit = jax.jit(
+        lambda Vort: solve_laplacian_variational(
+            Vort, C_arr, geometry, tol=1e-8, atol=1e-12, maxiter=8000,
+            precondition=False, preconditioner=mg_preconditioner,
+        )
+    )
+    t0 = time.time()
+    jax.block_until_ready(solve_mg_jit(Vort))  # compile + solve
+    t1 = time.time()
+    log(f"  multigrid: first call (compile+solve) = {t1 - t0:.4f}s")
+
+    n_repeat_mg = 3  # multigrid is drastically slower than everything else -- see task #60/#61
+    t0 = time.time()
+    for _ in range(n_repeat_mg):
+        phi_mg = solve_mg_jit(Vort)
+    jax.block_until_ready(phi_mg)
+    t1 = time.time()
+    mg_per_call = (t1 - t0) / n_repeat_mg
+    log(f"  multigrid: per-call solve (jitted, warm, n={n_repeat_mg}) = {mg_per_call * 1000:.4f}ms")
+    log(f"  warm per-call speedup (dense/multigrid): {dense_per_call / mg_per_call:.3f}x")
+
+    # --- Chebyshev-preconditioned CG (task #62) ---
+    t0 = time.time()
+    cheb_preconditioner = build_chebyshev_preconditioner(C, geometry, Vort.shape, degree=20)
+    jax.block_until_ready(cheb_preconditioner(pih))
+    t1 = time.time()
+    log(f"  chebyshev: one-time eigenvalue-bounds build (degree=20) = {t1 - t0:.4f}s")
+
+    solve_cheb_jit = jax.jit(
+        lambda Vort: solve_laplacian_variational(
+            Vort, C_arr, geometry, tol=1e-8, atol=1e-12, maxiter=2000,
+            precondition=False, preconditioner=cheb_preconditioner,
+        )
+    )
+    t0 = time.time()
+    jax.block_until_ready(solve_cheb_jit(Vort))  # compile + solve
+    t1 = time.time()
+    log(f"  chebyshev: first call (compile+solve) = {t1 - t0:.4f}s")
+
+    t0 = time.time()
+    for _ in range(N_REPEAT):
+        phi_cheb = solve_cheb_jit(Vort)
+    jax.block_until_ready(phi_cheb)
+    t1 = time.time()
+    cheb_per_call = (t1 - t0) / N_REPEAT
+    log(f"  chebyshev: per-call solve (jitted, warm) = {cheb_per_call * 1000:.4f}ms")
+    log(f"  warm per-call speedup (dense/chebyshev): {dense_per_call / cheb_per_call:.3f}x")
     log("")
 
 log("done")
