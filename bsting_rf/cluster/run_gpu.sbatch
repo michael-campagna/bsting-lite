@@ -24,11 +24,22 @@
 
 set -euo pipefail
 
-module load cudatoolkit/12.4
+# No `module load cudatoolkit` here: jax[cuda12] bundles its own CUDA 12.9
+# runtime libs (cudnn/cublas/cusparse/etc. via pip, no system module needed).
+# Loading the system cudatoolkit module shadows those bundled libs on
+# LD_LIBRARY_PATH and breaks GPU detection (cusparseGetProperty fails,
+# jax falls back to CPU) even though the library is present in the env.
 source "$(conda info --base)/etc/profile.d/conda.sh"
 conda activate bsting
 
-cd "$(dirname "$0")/../.."   # repo root (bsting_rf/)
+cd "$SLURM_SUBMIT_DIR"   # repo root (bsting_rf/) -- $0 is unreliable: SLURM copies
+                          # the batch script to a spool dir before executing it, so
+                          # dirname "$0" does not point back at the original checkout.
+
+# bsting_rf is not pip-installed in the env, and `python <script>.py` puts the
+# *script's* directory on sys.path, not cwd -- so scripts under tests/ can't
+# `import bsting_rf` without this.
+export PYTHONPATH="$SLURM_SUBMIT_DIR${PYTHONPATH:+:$PYTHONPATH}"
 
 echo "Job: $SLURM_JOB_ID  Node: $SLURMD_NODENAME  Started: $(date -Is)"
 python -c "import jax; print('JAX devices:', jax.devices())"

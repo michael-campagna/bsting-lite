@@ -71,10 +71,12 @@ def test_anomalous_diffusion_3d_density_source_matches_hermes3():
     D = get_field(DMP_FILE, "anomalous_D_h+", t_index=0)
     density_source_hermes3 = get_field(DMP_FILE, "Sh+_anom", t_index=0)
 
-    density_source_mine, _, _ = anomalous_diffusion_3d(N, AA=1.0, dagp_fv_factors=dagp_fv_factors, D=D)
+    mxg = raw_grid.mxg
+    density_source_mine, _, _ = anomalous_diffusion_3d(
+        N, AA=1.0, dagp_fv_factors=dagp_fv_factors, mxg=mxg, D=D,
+    )
     density_source_mine = np.asarray(density_source_mine)
 
-    mxg = raw_grid.mxg
     # doubly-safe interior: this operator has no FCI-boundary flagging, so
     # a point's own x-neighbours must also be real interior points (see
     # module docstring).
