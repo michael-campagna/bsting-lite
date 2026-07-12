@@ -66,16 +66,23 @@ Two pieces, matching ``Vorticity::transform``/``Vorticity::finally``:
 
 from __future__ import annotations
 
+from typing import Callable
+
 import jax.numpy as jnp
 
 from bsting_rf.fci.transform import FCITransform, ydown, yup
 from bsting_rf.grid.geometry import Geometry
 from bsting_rf.operators.laplacian import (
+    BandedFactorization,
     LaplacianFactorization,
     apply_laplacian_factorization,
     build_laplacian_coeffs,
+    solve_laplacian_dense_fixed_krylov,
+    solve_laplacian_dense_preconditioned,
     solve_laplacian_per_plane,
     solve_laplacian_variational,
+    solve_laplacian_variational_banded,
+    solve_laplacian_variational_chebyshev_adaptive,
 )
 from bsting_rf.operators.parallel import div_par_single
 from bsting_rf.operators.perpendicular import arakawa_bracket, bracket_std
@@ -103,13 +110,38 @@ def solve_phi(
     x0: jnp.ndarray | None = None,
     factorization: LaplacianFactorization | None = None,
     method: str = "dense",
+    variational_diagonal: jnp.ndarray | None = None,
+    banded_factorization: BandedFactorization | None = None,
+    chebyshev_lambda_min: float | None = None,
+    chebyshev_lambda_max: float | None = None,
+    chebyshev_degree: int = 200,
+    chebyshev_chunk_degree: int | None = None,
+    chebyshev_max_degree: int | None = None,
+    chebyshev_tol: float = 1e-8,
+    chebyshev_atol: float = 1e-12,
+    chebyshev_cg_preconditioner: Callable[[jnp.ndarray], jnp.ndarray] | None = None,
+    dense_preconditioned_degree: int = 20,
+    dense_fixed_krylov_degree: int = 20,
+    dense_fixed_krylov_dim: int = 20,
     **gmres_kwargs,
 ) -> jnp.ndarray:
     """Returns phi. ``pi_hat_field`` is ``pi_hat(...)``'s output, or 0.0 if
     ``diamagnetic_polarisation`` is off.
 
     ``method`` (default ``"dense"``): which Laplacian-invert discretization
-    to use for ``phi + pi_hat_field``'s equation:
+    to use for ``phi + pi_hat_field``'s equation. **Five of these are wired
+    into ``RunConfig.vorticity_laplacian_method``/``physics/rhs.py`` as
+    production choices (task #109, 2026-07-12): ``"dense"``, ``"banded"``,
+    ``"chebyshev"``, ``"dense_fixed_krylov"``, ``"relax"``.** The remaining
+    three (``"variational"``, ``"chebyshev_cg"``, ``"dense_preconditioned"``)
+    are still directly callable here -- validated numerical primitives
+    exercised by ``tests/parity/test_laplacian_variational_vs_dense.py`` --
+    but were dropped from the production dispatch: ``"variational"`` is the
+    same discretization ``"banded"`` already matches to machine precision,
+    faster and exact; ``"chebyshev_cg"`` is dominated by plain
+    ``"chebyshev"``; ``"dense_preconditioned"`` hangs under real ``diffrax``
+    trajectories (see its own entry below) and ``"dense_fixed_krylov"``
+    supersedes its one legitimate standalone use case at ~1/60th the time.
 
     - ``"dense"``: the BOUT-dev-ported discretization
       (``operators/laplacian.py::apply_laplacian``) -- keep using this for
@@ -135,6 +167,156 @@ def solve_phi(
       diffrax-tracing scaling problem -- ``factorization``/``gmres_kwargs``
       (restart) are ignored for this method; pass ``tol``/``atol``/
       ``maxiter`` (CG's own) via ``gmres_kwargs`` instead.
+      ``variational_diagonal`` (optional): a precomputed Jacobi-
+      preconditioner diagonal (``operators/laplacian.py::
+      variational_diagonal``) -- like ``factorization`` above, this
+      depends only on ``geometry``/``average_atomic_mass``, never on
+      ``Vort``, so ``physics/rhs.py::build_rhs`` builds it once and
+      passes it in; recomputed fresh (still cheap -- 4 matvec calls, not
+      per-grid-point) when not given.
+    - ``"banded"``: the banded-Cholesky discretization (``operators/
+      laplacian.py::solve_laplacian_variational_banded``, task #59) --
+      the *same* discretization/equation as ``"variational"`` (same
+      energy functional, same discrete operator), just solved via a
+      precomputed banded Cholesky factorization instead of CG -- agrees
+      with ``"variational"`` to machine precision (confirmed directly,
+      not assumed), and requires ``banded_factorization`` (a precomputed
+      ``BandedFactorization``, built once by ``physics/rhs.py::
+      build_rhs`` via ``operators/laplacian.py::
+      factorize_laplacian_variational_banded`` -- required, no iterative
+      fallback for this method).
+    - ``"chebyshev"`` (task #109, 2026-07-12: the former ``"chebyshev_adaptive"``
+      alias was dropped -- nothing but its own declaration used that name):
+      same equation/discretization as ``"variational"``, solved via standalone
+      Chebyshev semi-iteration (``operators/laplacian.py::
+      solve_laplacian_variational_chebyshev_adaptive``, task #65/#78) --
+      no CG wrapper, so none of CG's own per-iteration global reductions.
+      **Always runs until the residual actually satisfies
+      ``chebyshev_tol``/``chebyshev_atol`` (or ``chebyshev_max_degree`` is
+      hit), never a bare fixed degree** (2026-07-12: an earlier version of
+      ``"chebyshev"`` used a fixed ``degree`` -- default 200 -- with no
+      convergence check at all, which can silently under-converge on a
+      grid whose condition number turns out to need more steps than that
+      default provides; empirically the fixed default was already
+      sufficient on every grid tested in this project so far -- see
+      PARITY.md's 2026-07-12 entry -- but there's no way to *guarantee*
+      that for a grid not yet tested, so the default path no longer takes
+      the risk). ``chebyshev_lambda_min``/``chebyshev_lambda_max``
+      (required in practice -- computed once by ``physics/rhs.py::
+      build_rhs`` via ``operators/laplacian.py::
+      compute_laplacian_eigenvalue_bounds``, same pattern as
+      ``variational_diagonal`` above; falls back to computing them fresh,
+      expensive, for direct/standalone use only). ``chebyshev_chunk_degree``
+      (default derived from the exact eigenvalue bounds, task #81) sets how
+      many steps run between residual checks. ``chebyshev_degree`` is
+      accepted but unused here -- kept only because
+      ``solve_laplacian_variational_chebyshev`` (the underlying fixed-
+      degree primitive) is still directly callable/tested on its own.
+
+      **On tuning ``chebyshev_tol``/``chebyshev_atol`` (task #104,
+      2026-07-12)**: a direct sweep on the real curved W7-X grid
+      (``diag_chebyshev_tolerance_sweep.py``) found this method's own
+      accuracy vs `dense` is completely dominated by the "variational"
+      discretization's own ~0.94% face-averaging floor (see
+      `VORTICITY_SCALING_COMPARISON.md`), not by residual precision --
+      tightening the target past ``~1e-4`` buys essentially nothing in
+      real accuracy (`9.473e-03` at `tol=1e-4` vs `9.482e-03` at
+      `tol=1e-8`, a 4th-significant-figure difference) while costing real
+      time (task #97's own residual check needing ~2x more Chebyshev
+      steps at `tol=1e-8` than the old fixed `degree=200` did on this
+      grid -- see task #103's own diagnosis). `RunConfig`'s own
+      production defaults (`vorticity_chebyshev_tol`/`vorticity_
+      chebyshev_atol`) were retuned to `1e-4`/`1e-8` accordingly (~45%
+      faster per call than the prior `1e-8`/`1e-12`, same accuracy) --
+      this function's own bare defaults stay at the more conservative
+      `1e-8`/`1e-12` for direct/standalone use, where the caller hasn't
+      necessarily made the same grid-specific tradeoff decision.
+    - ``"dense_preconditioned"`` (2026-07-12): solves ``"dense"``'s own
+      equation exactly (matrix-free GMRES on ``apply_laplacian``, like the
+      no-``factorization`` fallback below) but preconditioned by Chebyshev
+      semi-iteration on ``energy_functional``'s cheap SPD structure
+      (``operators/laplacian.py::solve_laplacian_dense_preconditioned``)
+      instead of a plain Jacobi diagonal -- gives ``"dense"``'s own
+      accuracy (confirmed ~9e-5 relative on the real curved grid, three to
+      four orders of magnitude tighter than ``"variational"``/
+      ``"chebyshev"``/``"banded"``'s own ~1% gap from ``"dense"``, since
+      there's no discretization difference to begin with) without needing
+      ``factorize_laplacian_per_plane``'s large per-plane dense
+      factorization. Reuses ``chebyshev_lambda_min``/``chebyshev_lambda_max``
+      (same underlying eigenvalue bounds ``"chebyshev"`` needs -- computed
+      once, same as above). ``dense_preconditioned_degree`` (default 20):
+      the preconditioner's own fixed Chebyshev degree -- like
+      ``"chebyshev_cg"``'s preconditioner, this only needs to accelerate
+      GMRES's own residual-checked outer loop, not fully converge on its
+      own, so a modest fixed degree is standard practice here (unlike a
+      *primary* fixed-degree solve). ``tol``/``atol``/``restart``/
+      ``maxiter`` (via ``gmres_kwargs``) are this method's own GMRES
+      controls, same convention as the no-``factorization`` ``"dense"``
+      fallback.
+
+      **NOT suitable for diffrax trajectory integration (2026-07-12,
+      task #98).** Validated as a standalone/one-off solve (parity tests,
+      ``diag_gmres_monolithic_precond.py``: compiles in a few seconds,
+      ~2.2-2.4s per solve after compilation) -- but selecting it as
+      ``config.vorticity_laplacian_method`` for a real ``diffrax``-driven
+      run hangs. Root cause: diffrax's implicit solver (``Kvaerno5``)
+      differentiates through the *entire* ``rhs()`` every Newton
+      iteration, and nesting that autodiff through this method's own
+      GMRES-with-Chebyshev-preconditioner (an iterative solve nested
+      inside another iterative solve) does not scale the way plain
+      forward evaluation does -- confirmed empirically: a bare
+      ``jax.jit(rhs)`` warmup call completes in seconds, but a single
+      ``diffrax`` ``integrate()`` step did not return after 20+ minutes
+      (bounded diagnostic jobs 2867905/2867907, small MMS grid). Use
+      ``"chebyshev"``, ``"banded"``, or
+      ``"relax"`` for real diffrax runs; reach for
+      ``"dense_preconditioned"`` only for a direct, non-integrated call
+      to ``solve_phi`` (e.g. a one-off high-precision phi solve for
+      analysis, not inside a physics RHS driven by diffrax).
+    - ``"dense_fixed_krylov"`` (2026-07-12, task #99/#100, **CONFIRMED
+      diffrax-compatible**): same equation and same Chebyshev-on-
+      ``energy_functional`` preconditioner as ``"dense_preconditioned"``,
+      but via a hand-rolled, fixed-size (static ``dense_fixed_krylov_
+      dim``, no residual-based stopping) Arnoldi/GMRES instead of
+      ``jax.scipy.sparse.linalg.gmres``'s dynamic ``while_loop`` -- see
+      ``operators/laplacian.py::solve_laplacian_dense_fixed_krylov``'s own
+      docstring for the full story (a plain fixed-depth defect-correction
+      attempt stalled first, since `dense`'s operator is non-normal and
+      Richardson-style stationary iteration can't compensate for that;
+      this recovered real Krylov acceleration by keeping the *subspace
+      dimension* static while still doing genuine Arnoldi
+      orthogonalization). Starts from a ``"chebyshev"`` solve as ``x0``
+      when none is given.
+
+      Standalone on the real curved grid: closes ``chebyshev``'s own
+      ~0.94% gap from `dense` to ~0.012% at
+      ``dense_fixed_krylov_dim=30``/``dense_fixed_krylov_degree=20``, for
+      ~35ms/call (vs ``dense_preconditioned``'s ~2.2-2.4s). Unlike
+      ``"dense_preconditioned"`` (hung 20+ minutes on a single `diffrax`
+      step), a real `diffrax` `integrate()` step with this method
+      selected completed normally (92.60s, 4 accepted steps, 0 rejected)
+      after a fast forward-jit warmup -- confirming that fixing the
+      Krylov subspace dimension in advance, not just having a good
+      preconditioner, is what determines `diffrax` compatibility for this
+      class of method. This is currently the best available balance of
+      accuracy and `diffrax`-usability among the GMRES-flavored methods;
+      still newer/less battle-tested than ``"chebyshev"``/``"banded"``/
+      ``"relax"``, so validate on your own grid before relying on it for
+      a long production run.
+    - ``"chebyshev_cg"``: same equation/discretization as ``"variational"``,
+      but preconditions CG with a fixed-degree Chebyshev polynomial
+      application (``operators/laplacian.py::build_chebyshev_
+      preconditioner``, task #62) instead of Jacobi -- the third
+      alternative after Jacobi (task #56) and multigrid (task #60), and
+      unlike ``"chebyshev"`` above, this nests a
+      low-degree Chebyshev apply *inside* CG's own outer loop rather than
+      replacing CG entirely. ``chebyshev_cg_preconditioner`` (required in
+      practice): the precomputed ``M(r)`` callable, built once by
+      ``physics/rhs.py::build_rhs`` via ``build_chebyshev_preconditioner``
+      from the same ``geometry``/``average_atomic_mass``, same pattern as
+      ``variational_diagonal``/``banded_factorization`` above; CG's own
+      ``tol``/``atol``/``maxiter`` come from ``gmres_kwargs``, same as
+      ``"variational"``.
     """
     b = Vort * geometry.Bxy**2 / average_atomic_mass
     mxg, nx = geometry.mxg, Vort.shape[0]
@@ -145,7 +327,51 @@ def solve_phi(
     if method == "variational":
         C = average_atomic_mass / geometry.Bxy**2
         cg_kwargs = {k: v for k, v in gmres_kwargs.items() if k in ("tol", "atol", "maxiter")}
-        phi_plus_pi = solve_laplacian_variational(Vort, C, geometry, x0=x0, **cg_kwargs)
+        phi_plus_pi = solve_laplacian_variational(
+            Vort, C, geometry, x0=x0, diagonal=variational_diagonal, **cg_kwargs
+        )
+    elif method == "banded":
+        C = average_atomic_mass / geometry.Bxy**2
+        phi_plus_pi = solve_laplacian_variational_banded(
+            Vort, banded_factorization, geometry=geometry, C=C
+        )
+    elif method == "chebyshev":
+        C = average_atomic_mass / geometry.Bxy**2
+        phi_plus_pi, _ = solve_laplacian_variational_chebyshev_adaptive(
+            Vort, C, geometry, x0=x0, tol=chebyshev_tol, atol=chebyshev_atol,
+            chunk_degree=chebyshev_chunk_degree, max_degree=chebyshev_max_degree,
+            lambda_min=chebyshev_lambda_min, lambda_max=chebyshev_lambda_max,
+        )
+    elif method == "chebyshev_cg":
+        C = average_atomic_mass / geometry.Bxy**2
+        cg_kwargs = {k: v for k, v in gmres_kwargs.items() if k in ("tol", "atol", "maxiter")}
+        phi_plus_pi = solve_laplacian_variational(
+            Vort, C, geometry, x0=x0, preconditioner=chebyshev_cg_preconditioner, **cg_kwargs
+        )
+    elif method == "dense_preconditioned":
+        C = average_atomic_mass / geometry.Bxy**2
+        coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
+        phi_plus_pi = solve_laplacian_dense_preconditioned(
+            b, coeffs, geometry, C,
+            lambda_min=chebyshev_lambda_min, lambda_max=chebyshev_lambda_max,
+            precond_degree=dense_preconditioned_degree, x0=x0, **gmres_kwargs,
+        )
+    elif method == "dense_fixed_krylov":
+        C = average_atomic_mass / geometry.Bxy**2
+        coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
+        x0_krylov = x0
+        if x0_krylov is None:
+            x0_krylov, _ = solve_laplacian_variational_chebyshev_adaptive(
+                Vort, C, geometry, tol=chebyshev_tol, atol=chebyshev_atol,
+                chunk_degree=chebyshev_chunk_degree, max_degree=chebyshev_max_degree,
+                lambda_min=chebyshev_lambda_min, lambda_max=chebyshev_lambda_max,
+            )
+        phi_plus_pi = solve_laplacian_dense_fixed_krylov(
+            b, coeffs, geometry, C,
+            lambda_min=chebyshev_lambda_min, lambda_max=chebyshev_lambda_max,
+            precond_degree=dense_fixed_krylov_degree, krylov_dim=dense_fixed_krylov_dim,
+            x0=x0_krylov,
+        )
     elif factorization is not None:
         phi_plus_pi = apply_laplacian_factorization(b, factorization)
     else:

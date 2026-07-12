@@ -134,7 +134,7 @@ from bsting_rf.physics.collisions import (
     neutral_neutral_collision_frequency,
 )
 from bsting_rf.operators.parallel import grad_par
-from bsting_rf.physics.boundary_x import apply_x_boundary
+from bsting_rf.physics.boundary_x import XBoundaryCondition, apply_x_boundary
 from bsting_rf.physics.drifts import diamagnetic_drift_sources, exb_advection_term, exb_parallel_force
 from bsting_rf.physics.quasineutral import quasineutral_density
 from bsting_rf.physics.recycling import target_recycling_source
@@ -150,6 +150,7 @@ from bsting_rf.physics.hydrogen_charge_exchange import (
     hydrogen_charge_exchange_same_isotope,
     hydrogen_charge_exchange_same_isotope_energy,
 )
+from bsting_rf.physics.relax_potential import relax_potential_ddt_phi1
 from bsting_rf.physics.vorticity import (
     diamagnetic_energy_source,
     diamagnetic_vort_source,
@@ -159,12 +160,33 @@ from bsting_rf.physics.vorticity import (
     solve_phi,
 )
 from bsting_rf.physics.zero_current import zero_current_velocity
-from bsting_rf.operators.laplacian import build_laplacian_coeffs, factorize_laplacian_per_plane
+from bsting_rf.operators.laplacian import (
+    build_laplacian_coeffs,
+    compute_laplacian_eigenvalue_bounds,
+    factorize_laplacian_per_plane,
+    factorize_laplacian_variational_banded,
+)
+
+# Task #106/#107/#112: a point comfortably inside the confirmed-safe
+# plateau (epsilon=1 to 1e4, all within ~1% of each other on the real
+# W7-X grid), not epsilon=1.0 itself -- 1.0 was the single best point
+# measured, but it's also close to the ~0.3 edge where stiffness sets in
+# (0.3 already showed rejected steps); 100 keeps essentially all of the
+# same speedup while sitting with two more orders of magnitude of margin
+# from that edge. Confirmed zero rejected steps across a 1000x dt0 range
+# and a 5x trajectory-length range (VORTICITY_SCALING_COMPARISON.md's
+# task #104-#108 sections -- those sweeps covered epsilon=100 directly).
+# No longer user-tunable (task #110) -- exposing a numerically-sensitive
+# knob only one value of which was ever validated added a config surface
+# with no real optionality.
+_CHEBYSHEV_WARM_START_EPSILON = 100.0
 
 RHS = Callable[[float, State, Any], State]
 
 WorkingSpecies = dict[str, Any]
 Working = dict[str, WorkingSpecies]
+
+_NEUMANN_0 = XBoundaryCondition("neumann", 0.0)
 
 
 def _build_working_species(state: State, config: RunConfig) -> Working:
@@ -223,7 +245,8 @@ def _resolve_closures(working: Working, config: RunConfig) -> None:
 
 
 def _apply_anomalous_diffusion(
-    working: Working, config: RunConfig, dagp_fv_factors: dict[str, jnp.ndarray] | None
+    working: Working, config: RunConfig, dagp_fv_factors: dict[str, jnp.ndarray] | None,
+    mxg: int,
 ) -> None:
     for sp in config.species_config:
         if sp.anomalous_D is None and sp.anomalous_chi is None and sp.anomalous_nu is None:
@@ -235,7 +258,7 @@ def _apply_anomalous_diffusion(
             )
         w = working[sp.name]
         ds, ms, es = anomalous_diffusion_3d(
-            w["N"], sp.AA, dagp_fv_factors, T=w["T"], V=w["V"],
+            w["N"], sp.AA, dagp_fv_factors, mxg, T=w["T"], V=w["V"],
             D=sp.anomalous_D, chi=sp.anomalous_chi, nu=sp.anomalous_nu,
         )
         w["density_source"] = w["density_source"] + ds
@@ -930,48 +953,152 @@ def build_rhs(
     # geometry/fv_geometry themselves) rather than re-solved from scratch
     # every rhs() call. See physics/vorticity.py::solve_phi and
     # operators/laplacian.py::factorize_laplacian_per_plane's docstrings.
-    # Only built for method="dense" -- "variational" (task #55) needs no
-    # closed-over factorization at all, which is the whole point of that
-    # method (avoids the large dense-factorization closure that breaks
-    # diffrax's tracing at scale).
+    # Only "dense" needs the large per-plane dense factorization; "banded"
+    # needs its own (smaller) banded factorization instead; "chebyshev"/
+    # "dense_fixed_krylov" need only the two eigenvalue-bound floats;
+    # "relax" needs no closed-over Laplacian structure at all.
     vort_factorization = None
-    if config.include_vorticity and config.vorticity_laplacian_method == "dense":
+    vort_banded_factorization = None
+    vort_chebyshev_lambda_min = None
+    vort_chebyshev_lambda_max = None
+    if config.include_vorticity:
         C = config.vorticity_average_atomic_mass / geometry.Bxy**2
-        vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
-        vort_factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
+        if config.vorticity_laplacian_method == "dense":
+            vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
+            vort_factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
+        elif config.vorticity_laplacian_method == "banded":
+            vort_banded_factorization = factorize_laplacian_variational_banded(
+                C, geometry, bandwidth=config.vorticity_banded_bandwidth,
+            )
+        elif config.vorticity_laplacian_method in ("chebyshev", "dense_fixed_krylov"):
+            vort_chebyshev_lambda_min, vort_chebyshev_lambda_max = compute_laplacian_eigenvalue_bounds(
+                C, geometry, geometry.dx.shape,
+            )
 
     def rhs(t: float, state: State, args: Any) -> State:
         state = _apply_x_boundary_conditions(state, config, geometry)
         working = _build_working_species(state, config)
         _resolve_closures(working, config)
-        _apply_anomalous_diffusion(working, config, dagp_fv_factors)
+        _apply_anomalous_diffusion(working, config, dagp_fv_factors, geometry.mxg)
         if config.drift.enable_diamagnetic_drift:
             _apply_diamagnetic_drift(working, config, geometry)
         phi = None
         Vort = None
         if config.include_vorticity:
             Vort = state["fields"]["vorticity"]
-            pih = pi_hat(
-                [
-                    (working[sp.name]["P"], sp.charge, sp.AA)
-                    for sp in config.species_config
-                    if sp.charge != 0.0
-                ],
-                config.vorticity_average_atomic_mass,
-            )
-            if config.vorticity_laplacian_method == "variational":
+            if config.vorticity_laplacian_method == "relax":
+                # phi is a genuinely time-integrated State field here (task
+                # #71, physics/relax_potential.py) -- no solve at all, just
+                # read the current value back. diamagnetic_polarisation is
+                # handled by relax_potential_ddt_phi1's own extra term
+                # (assembled below), not the pi_hat trick the solve-based
+                # methods below use.
+                #
+                # phi1's own guard-cell *values* are reset here (Neumann(0),
+                # matching real hermes-3's own
+                # ``phi1.applyBoundary("neumann")`` before anything reads
+                # it) -- same protective role ``_apply_x_boundary_
+                # conditions`` already plays for N/NV/P at the top of this
+                # function. Needed because div_a_grad_perp_fv's own
+                # outermost-guard-row geometric factors are exactly zero
+                # (confirmed), producing a structural NaN there every call
+                # -- for N/NV/P this is harmless (reset every call before
+                # use, and the finite-volume stencil never reads that far a
+                # guard row anyway), but phi1 has no other reset, so
+                # without this the NaN would otherwise integrate into
+                # State and never get cleaned up.
+                phi1 = apply_x_boundary(
+                    state["fields"]["phi1"], geometry.dx, geometry.mxg, _NEUMANN_0, _NEUMANN_0,
+                )
+                phi = phi1 / config.vorticity_lambda_2
+            elif config.vorticity_laplacian_method == "banded":
+                pih = pi_hat(
+                    [
+                        (working[sp.name]["P"], sp.charge, sp.AA)
+                        for sp in config.species_config
+                        if sp.charge != 0.0
+                    ],
+                    config.vorticity_average_atomic_mass,
+                )
                 phi = solve_phi(
                     Vort, pih, geometry, config.vorticity_average_atomic_mass,
-                    method="variational",
-                    tol=config.vorticity_cg_tol, atol=config.vorticity_cg_atol,
-                    maxiter=config.vorticity_cg_maxiter,
+                    method="banded", banded_factorization=vort_banded_factorization,
                 )
-            else:
+            elif config.vorticity_laplacian_method == "chebyshev":
+                pih = pi_hat(
+                    [
+                        (working[sp.name]["P"], sp.charge, sp.AA)
+                        for sp in config.species_config
+                        if sp.charge != 0.0
+                    ],
+                    config.vorticity_average_atomic_mass,
+                )
+                # Task #104/#110: warm-start x0 from the fast-relaxation
+                # phi_guess auxiliary State field (physics/state.py::
+                # add_phi_guess, seeded once at t=0 by config/loader.py::
+                # seed_chebyshev_warm_start), default on. solve_phi's x0 is
+                # forwarded directly into solve_laplacian_variational_
+                # chebyshev_adaptive, which solves in the phi_plus_pi frame
+                # (phi_plus_pi = phi + pi_hat_field) -- not solve_phi's own
+                # *physical*-phi return value -- so pih must be added back
+                # here or this would silently warm-start from the wrong
+                # value whenever pi_hat_field is non-negligible (confirmed
+                # non-negligible on real data during the original
+                # investigation).
+                chebyshev_x0 = None
+                phi_guess_prev = None
+                if config.vorticity_chebyshev_warm_start:
+                    phi_guess_prev = state["fields"]["phi_guess"]
+                    chebyshev_x0 = phi_guess_prev + pih
+                phi = solve_phi(
+                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                    method="chebyshev", chebyshev_lambda_min=vort_chebyshev_lambda_min,
+                    chebyshev_lambda_max=vort_chebyshev_lambda_max,
+                    chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
+                    chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
+                    chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
+                    x0=chebyshev_x0,
+                )
+            elif config.vorticity_laplacian_method == "dense_fixed_krylov":
+                pih = pi_hat(
+                    [
+                        (working[sp.name]["P"], sp.charge, sp.AA)
+                        for sp in config.species_config
+                        if sp.charge != 0.0
+                    ],
+                    config.vorticity_average_atomic_mass,
+                )
+                phi = solve_phi(
+                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                    method="dense_fixed_krylov", chebyshev_lambda_min=vort_chebyshev_lambda_min,
+                    chebyshev_lambda_max=vort_chebyshev_lambda_max,
+                    chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
+                    chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
+                    chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
+                    dense_fixed_krylov_degree=config.vorticity_dense_fixed_krylov_degree,
+                    dense_fixed_krylov_dim=config.vorticity_dense_fixed_krylov_dim,
+                )
+            elif config.vorticity_laplacian_method == "dense":
+                pih = pi_hat(
+                    [
+                        (working[sp.name]["P"], sp.charge, sp.AA)
+                        for sp in config.species_config
+                        if sp.charge != 0.0
+                    ],
+                    config.vorticity_average_atomic_mass,
+                )
                 phi = solve_phi(
                     Vort, pih, geometry, config.vorticity_average_atomic_mass,
                     factorization=vort_factorization,
                     tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
                     restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
+                )
+            else:
+                # RunConfig.validate() already rejects this at config-build
+                # time -- this is defense in depth for a RunConfig built
+                # without going through validate().
+                raise ValueError(
+                    f"Unknown vorticity_laplacian_method={config.vorticity_laplacian_method!r}"
                 )
             _apply_exb_drift(working, config, geometry, transform, phi)
         elif config.drift.enable_exb_drift:
@@ -1010,6 +1137,37 @@ def build_rhs(
             dstate["fields"]["vorticity"] = _compute_ddt_vorticity(
                 working, config, geometry, transform, phi, Vort, divjdia_total,
             )
+            if config.vorticity_laplacian_method == "relax":
+                if dagp_fv_factors is None:
+                    raise ValueError(
+                        "vorticity_laplacian_method='relax' needs dagp_fv_factors, "
+                        "but none were given to build_rhs()"
+                    )
+                Bsq = geometry.Bxy**2
+                C = config.vorticity_average_atomic_mass / Bsq
+                charges_AAs_Ps = [
+                    (sp.charge, sp.AA, working[sp.name]["P"])
+                    for sp in config.species_config
+                    if sp.charge != 0.0
+                ]
+                dstate["fields"]["phi1"] = relax_potential_ddt_phi1(
+                    phi, Vort, C, dagp_fv_factors, config.vorticity_lambda_1,
+                    charges_AAs_Ps, Bsq, geometry.dx, geometry.mxg,
+                )
+            elif (
+                config.vorticity_laplacian_method == "chebyshev"
+                and config.vorticity_chebyshev_warm_start
+            ):
+                # Task #104/#110: fast relaxation toward the exact
+                # (physical) phi just solved above, so the NEXT rhs() call's
+                # warm start (chebyshev_x0, above) starts closer to
+                # converged instead of at zero. phi_guess_prev is in the
+                # same physical-phi frame as `phi` itself (see the warm-
+                # start setup above for the phi_plus_pi-frame conversion
+                # detail).
+                dstate["fields"]["phi_guess"] = (
+                    (phi - phi_guess_prev) / _CHEBYSHEV_WARM_START_EPSILON
+                )
         elif phi is not None:
             # phi is a prescribed (not time-integrated) input here -- see
             # physics/drifts.py's module docstring -- so its own ddt is a
@@ -1035,13 +1193,29 @@ def compute_phi_trajectory(geometry: Geometry, config: RunConfig, trajectory: St
     same solve. Only valid for a trajectory produced with
     ``config.include_vorticity=True``.
     """
+    if config.vorticity_laplacian_method == "relax":
+        # phi1 is already part of the integrated State here (task #71) --
+        # no solve needed at all, just rescale the saved trajectory.
+        return jnp.asarray(trajectory["fields"]["phi1"]) / config.vorticity_lambda_2
+
     Vort_traj = jnp.asarray(trajectory["fields"]["vorticity"])
     charged = [sp for sp in config.species_config if sp.charge != 0.0]
     pressures_traj = {sp.name: jnp.asarray(trajectory["species"][sp.name]["pressure"]) for sp in charged}
 
     C = config.vorticity_average_atomic_mass / geometry.Bxy**2
     factorization = None
-    if config.vorticity_laplacian_method != "variational":
+    banded_factorization = None
+    chebyshev_lambda_min = None
+    chebyshev_lambda_max = None
+    if config.vorticity_laplacian_method == "banded":
+        banded_factorization = factorize_laplacian_variational_banded(
+            C, geometry, bandwidth=config.vorticity_banded_bandwidth,
+        )
+    elif config.vorticity_laplacian_method in ("chebyshev", "dense_fixed_krylov"):
+        chebyshev_lambda_min, chebyshev_lambda_max = compute_laplacian_eigenvalue_bounds(
+            C, geometry, geometry.dx.shape,
+        )
+    else:
         vort_coeffs = build_laplacian_coeffs(geometry, C, all_terms=True, nonuniform=True)
         factorization = factorize_laplacian_per_plane(vort_coeffs, geometry)
 
@@ -1050,12 +1224,30 @@ def compute_phi_trajectory(geometry: Geometry, config: RunConfig, trajectory: St
             [(pressures_t[sp.name], sp.charge, sp.AA) for sp in charged],
             config.vorticity_average_atomic_mass,
         )
-        if config.vorticity_laplacian_method == "variational":
+        if config.vorticity_laplacian_method == "banded":
             return solve_phi(
                 Vort_t, pih, geometry, config.vorticity_average_atomic_mass,
-                method="variational",
-                tol=config.vorticity_cg_tol, atol=config.vorticity_cg_atol,
-                maxiter=config.vorticity_cg_maxiter,
+                method="banded", banded_factorization=banded_factorization,
+            )
+        if config.vorticity_laplacian_method == "chebyshev":
+            return solve_phi(
+                Vort_t, pih, geometry, config.vorticity_average_atomic_mass,
+                method="chebyshev", chebyshev_lambda_min=chebyshev_lambda_min,
+                chebyshev_lambda_max=chebyshev_lambda_max,
+                chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
+                chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
+                chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
+            )
+        if config.vorticity_laplacian_method == "dense_fixed_krylov":
+            return solve_phi(
+                Vort_t, pih, geometry, config.vorticity_average_atomic_mass,
+                method="dense_fixed_krylov", chebyshev_lambda_min=chebyshev_lambda_min,
+                chebyshev_lambda_max=chebyshev_lambda_max,
+                chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
+                chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
+                chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
+                dense_fixed_krylov_degree=config.vorticity_dense_fixed_krylov_degree,
+                dense_fixed_krylov_dim=config.vorticity_dense_fixed_krylov_dim,
             )
         return solve_phi(
             Vort_t, pih, geometry, config.vorticity_average_atomic_mass,

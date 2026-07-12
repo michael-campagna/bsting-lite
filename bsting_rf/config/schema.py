@@ -15,6 +15,8 @@ from pathlib import Path
 from bsting_rf.config.normalization import Normalization
 from bsting_rf.physics.boundary_x import XBoundaryCondition
 
+_VALID_VORTICITY_METHODS = ("dense", "banded", "chebyshev", "dense_fixed_krylov", "relax")
+
 
 @dataclass(frozen=True)
 class DriftConfig:
@@ -181,21 +183,91 @@ class RunConfig:
     vorticity_gmres_restart: int = 20
     vorticity_gmres_maxiter: int | None = None
     # Which Laplacian-invert discretization physics/vorticity.py::solve_phi
-    # uses (task #55): "dense" (default) is the BOUT-dev-ported, hermes-3-
-    # matching discretization above, kept exactly as-is for validation
-    # against real hermes-3. "variational" is the energy-functional/
-    # matrix-free-CG alternative (operators/laplacian.py::solve_laplacian_
-    # variational) -- a different (symmetric-by-construction) discretization
-    # of the same continuum equation, expected to agree with "dense" to a
-    # few significant digits, not machine precision, but with no large
-    # dense per-plane factorization closed over by build_rhs (see task #54's
-    # diffrax-tracing scaling problem). vorticity_cg_* below are this
-    # method's own CG tolerances; vorticity_gmres_* above are ignored when
-    # this is "variational".
+    # uses. Consolidated to five production choices (task #109, 2026-07-12
+    # -- see solve_phi's own docstring for the full rationale and for three
+    # additional research/validation-only methods still directly callable
+    # on solve_phi but not wired here): "dense" (default), "banded",
+    # "chebyshev", "dense_fixed_krylov", "relax". RunConfig.validate()
+    # rejects any other string when include_vorticity is set.
+    #
+    # "dense": the BOUT-dev-ported, hermes-3-matching discretization -- use
+    # this for any hermes-3 validation. vorticity_gmres_* above are its own
+    # GMRES controls when no precomputed factorization is available.
     vorticity_laplacian_method: str = "dense"
-    vorticity_cg_tol: float = 1e-8
-    vorticity_cg_atol: float = 1e-12
-    vorticity_cg_maxiter: int | None = None
+    # "banded" (task #59): the energy-functional/matrix-free discretization
+    # (operators/laplacian.py's variational family), solved via a
+    # precomputed banded Cholesky factorization -- exact for that
+    # discretization, no per-call iterative solve at all.
+    # vorticity_banded_bandwidth=None uses factorize_laplacian_variational_
+    # banded's own default (2*nz, safely covering periodic-z wraparound).
+    vorticity_banded_bandwidth: int | None = None
+    # "chebyshev" (task #65/#78/#97): same discretization as "banded", but
+    # standalone Chebyshev semi-iteration instead of an exact factorization
+    # -- cheap, matrix-free, scales to large grids. Always runs until the
+    # residual actually satisfies vorticity_chebyshev_tol/atol (or
+    # vorticity_chebyshev_max_degree is hit), never a bare fixed degree.
+    # Deliberately its own tolerance, not shared with "dense"'s GMRES
+    # controls (task #104): a direct sweep on the real curved W7-X grid
+    # found chebyshev's own accuracy vs "dense" is completely dominated by
+    # the discretization's own ~0.94% face-averaging floor, not residual
+    # precision -- tightening past ~1e-4 buys negligible accuracy for real
+    # extra time, so the default here is looser than "dense"'s own.
+    vorticity_chebyshev_tol: float = 1e-4
+    vorticity_chebyshev_atol: float = 1e-8
+    # Warm-starting "chebyshev" across rhs() calls (task #104/#110,
+    # 2026-07-12, DEFAULT ON): phi is not part of State for any solve-based
+    # method (unlike "relax"'s own phi1), so warm-starting needs an
+    # auxiliary State field (physics/state.py::add_phi_guess,
+    # physics/state.py::seed_chebyshev_warm_start seeds it once at t=0)
+    # tracking the exact solve via a fast relaxation at a hardcoded
+    # epsilon=100 (physics/rhs.py::_CHEBYSHEV_WARM_START_EPSILON -- task
+    # #112: comfortably inside the confirmed-safe plateau found across
+    # task #106/#107's sweeps (epsilon=1 to 1e4, all within ~1% of each
+    # other), with two more orders of magnitude of margin from the ~0.3
+    # edge where stiffness sets in than epsilon=1.0 has, at effectively
+    # the same speedup -- zero rejected steps across a 1000x dt0 range and
+    # a 5x trajectory-length range on the real W7-X grid), used as
+    # chebyshev's own x0 each call instead of zeros.
+    #
+    # Cross-validated on three grids (task #108): a real net win on both
+    # the large W7-X grid (~15-17% faster) and Helios (mean ratio 0.674,
+    # i.e. ~33% faster) -- but a consistent ~45-53% SLOWDOWN on the small
+    # MMS test grid, across the entire epsilon range tested (job 2868243).
+    # The mechanism is a fixed per-call overhead (extra State field, extra
+    # ddt) that a cheap/small solve can't amortize -- not a stiffness or
+    # accuracy issue (zero rejected steps, identical accuracy in every
+    # case). Default True since production grids are the large/expensive
+    # case this helps; set False (cold start, identical to pre-task-#104
+    # behavior) if profiling shows a regression on your own grid.
+    vorticity_chebyshev_warm_start: bool = True
+    # Both default to None (task #81): derived automatically from the exact
+    # eigenvalue bounds via required_chebyshev_degree, rather than fixed
+    # constants -- set explicitly here only to override that.
+    vorticity_chebyshev_chunk_degree: int | None = None
+    vorticity_chebyshev_max_degree: int | None = None
+    # "dense_fixed_krylov" (task #99/#100): "dense"'s own equation and
+    # accuracy (not the variational-family discretization "banded"/
+    # "chebyshev" use), via a hand-rolled fixed-size Arnoldi/GMRES
+    # (vorticity_dense_fixed_krylov_dim, no residual-based stopping) --
+    # confirmed diffrax-compatible, unlike the plain GMRES-with-Chebyshev-
+    # preconditioner approach that superseded (hangs under diffrax's
+    # nested autodiff -- see solve_phi's "dense_preconditioned" entry).
+    # Standalone on the real curved grid: closes "chebyshev"'s own ~0.94%
+    # gap from "dense" to ~0.012% at dim=30/degree=20, ~35ms/call -- best
+    # available accuracy/speed balance among the diffrax-safe iterative
+    # methods, though newer/less battle-tested than "chebyshev"/"banded"/
+    # "relax".
+    vorticity_dense_fixed_krylov_degree: int = 20
+    vorticity_dense_fixed_krylov_dim: int = 20
+    # "relax" (task #71): a genuinely different method, not another
+    # discretization of the instantaneous invert -- see physics/
+    # relax_potential.py's module docstring. phi becomes a real State
+    # field (physics/state.py::add_phi1), evolved via a pseudo-time
+    # relaxation ddt(phi1) rather than solved exactly every rhs() call.
+    # Real hermes-3 defaults (relax_potential.cxx): lambda_1=100.0,
+    # lambda_2=10000.0, documented lambda_2 > lambda_1.
+    vorticity_lambda_1: float = 100.0
+    vorticity_lambda_2: float = 10000.0
 
     def validate(self) -> None:
         """Raises ``config.components.IncompatibleComponentsError`` if
@@ -208,7 +280,21 @@ class RunConfig:
         added" requirement: a new incompatibility found while porting
         new physics is a one-line table entry there, not a new
         mechanism. Called automatically at the end of ``from_bout_inp``;
-        callers building a ``RunConfig`` by hand may call it too."""
+        callers building a ``RunConfig`` by hand may call it too.
+
+        Also rejects a ``vorticity_laplacian_method`` outside the five
+        production choices (task #109) when ``include_vorticity`` is set --
+        physics/rhs.py's dispatch has no branch for anything else and would
+        otherwise silently fall through to the plain "dense" GMRES
+        fallback, silently solving a different equation/discretization
+        than the string says."""
         from bsting_rf.config.components import check_compatibility
 
+        if self.include_vorticity and self.vorticity_laplacian_method not in _VALID_VORTICITY_METHODS:
+            raise ValueError(
+                f"vorticity_laplacian_method={self.vorticity_laplacian_method!r} is not one of "
+                f"the {len(_VALID_VORTICITY_METHODS)} production choices {_VALID_VORTICITY_METHODS} "
+                "(physics/vorticity.py::solve_phi supports a few more as direct, non-production "
+                "validated primitives -- see its own docstring)."
+            )
         check_compatibility(self)

@@ -53,6 +53,7 @@ from bsting_rf.io.output import write_bout_dump
 from bsting_rf.operators.finite_volume import build_fv_geometry
 from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
 from bsting_rf.physics.rhs import build_rhs
+from bsting_rf.physics.state import seed_chebyshev_warm_start
 
 _RECOGNIZED_OVERRIDES = {"nout", "timestep"}
 
@@ -135,6 +136,12 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
     dagp_fv_factors = resolve_dagp_fv_factors(geometry, run_config.normalization, grid_dagp_fv=grid_dagp_fv)
 
     state0 = load_initial_state(bout_inp_path, raw_grid, run_config)
+    if (
+        run_config.include_vorticity
+        and run_config.vorticity_laplacian_method == "chebyshev"
+        and run_config.vorticity_chebyshev_warm_start
+    ):
+        state0 = seed_chebyshev_warm_start(state0, geometry, run_config)
 
     t_setup0 = time.time()
     rhs = build_rhs(geometry, transform, fv_geometry, run_config, dagp_fv_factors=dagp_fv_factors)
