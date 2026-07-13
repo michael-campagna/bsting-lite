@@ -25,6 +25,51 @@ class DriftConfig:
 
 
 @dataclass(frozen=True)
+class PhiBoundaryCondition:
+    """One radial (X) boundary's condition for vorticity's phi Laplacian
+    solve -- generalizes real hermes-3's own ``sheath_boundary``/
+    ``phi_boundary_relax`` vorticity.cxx options (task #130-#134,
+    2026-07-13), which apply SYMMETRICALLY to both the inner and outer
+    boundary. This project instead allows each side to be configured
+    independently (a genuine generalization beyond what real hermes-3
+    itself supports -- per explicit user request) via
+    ``RunConfig.vorticity_phi_boundary_inner``/``_outer``.
+
+    - ``"zero"`` (default, matches real hermes-3's own default when
+      neither `sheath_boundary` nor `phi_boundary_relax` is set):
+      Dirichlet(0) at the boundary face -- this project's own established
+      default since vorticity was first ported.
+    - ``"sheath"`` (real hermes-3's ``sheath_boundary=true``): Dirichlet
+      at a Te-dependent j=0-sheath potential,
+      ``sheathmult * z_average(Te)`` at the boundary-adjacent real column
+      (``sheathmult = log(0.5*sqrt(1/(Me_over_Mp*pi)))``, using the
+      electron mass ratio) -- see ``physics/vorticity.py::
+      sheath_phi_boundary_value``.
+    - ``"relax"`` (real hermes-3's ``phi_boundary_relax=true``): the real
+      C++ relaxes the boundary value toward a Neumann-consistent target
+      over ``phi_boundary_timescale``, using a DISCRETE per-rhs()-call
+      exponential weight based on actual elapsed simulation time between
+      consecutive calls. This has no continuous-time ODE equivalent under
+      diffrax's own adaptive sub-stepping (a call may land at an
+      intermediate stage time, not just a real accepted step) -- ported
+      here as a REINTERPRETATION: a genuine relaxation ODE,
+      ``d(phi_boundary)/dt = (target - phi_boundary) / timescale``, using
+      an auxiliary State field, mirroring ``physics/relax_potential.py``'s
+      own already-established pattern for exactly this situation (a real,
+      physically-motivated smoothing, not invented fake dynamics -- see
+      that module's own docstring). Not a bit-for-bit port of the C++'s
+      literal discrete-event formula; see
+      ``physics/vorticity.py::relax_phi_boundary_ddt``'s own docstring.
+    """
+
+    mode: str = "zero"  # "zero" | "sheath" | "relax"
+    # Normalized time (real C++ default: phi_boundary_timescale=1e-4 seconds,
+    # divided by this run's own Omega_ci to normalize -- pass the correct
+    # value directly here, no BOUT.inp loader wiring for this yet).
+    relax_timescale: float | None = None
+
+
+@dataclass(frozen=True)
 class FixedFractionRadiationConfig:
     """One ``fixed_fraction_<curve>`` component instance (fixed_fraction_
     radiation.hxx) -- a fixed-fraction-impurity coronal-equilibrium
@@ -221,6 +266,15 @@ class RunConfig:
     # true, exb_advection=true/simplified) -- not independently toggled.
     include_vorticity: bool = False
     vorticity_average_atomic_mass: float = 1.0
+    # Radial (X) boundary condition for phi's own Laplacian solve --
+    # PhiBoundaryCondition's own docstring for the three modes and the
+    # independent-per-side generalization beyond real hermes-3 (task
+    # #130-#134, 2026-07-13). Both default to "zero", this project's own
+    # long-established default (matches real hermes-3's own default when
+    # neither sheath_boundary nor phi_boundary_relax is set) -- every
+    # currently-validated real FCI/stellarator example uses this.
+    vorticity_phi_boundary_inner: PhiBoundaryCondition = field(default_factory=PhiBoundaryCondition)
+    vorticity_phi_boundary_outer: PhiBoundaryCondition = field(default_factory=PhiBoundaryCondition)
     # operators/laplacian.py::solve_laplacian's GMRES parameters, exposed
     # here because the right values are genuinely grid-size-dependent: the
     # defaults (tol=1e-10) converge in ~1s on every flat MMS test grid used
@@ -350,4 +404,12 @@ class RunConfig:
                 "(physics/vorticity.py::solve_phi supports a few more as direct, non-production "
                 "validated primitives -- see its own docstring)."
             )
+        for side, bc in (
+            ("vorticity_phi_boundary_inner", self.vorticity_phi_boundary_inner),
+            ("vorticity_phi_boundary_outer", self.vorticity_phi_boundary_outer),
+        ):
+            if bc.mode not in ("zero", "sheath", "relax"):
+                raise ValueError(f"{side}.mode={bc.mode!r} is not one of 'zero'/'sheath'/'relax'")
+            if bc.mode == "relax" and bc.relax_timescale is None:
+                raise ValueError(f"{side}.mode='relax' needs relax_timescale set (got None)")
         check_compatibility(self)

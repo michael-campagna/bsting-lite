@@ -15,7 +15,14 @@ Two pieces, matching ``Vorticity::transform``/``Vorticity::finally``:
    boundary rows regardless of ``phi_plus_pi``'s own boundary values
    (default `flags=0` -- confirmed in operators/laplacian.py's own
    docstring/test), the guess/boundary-averaging machinery in the real
-   vorticity.cxx has no effect here and is not replicated.
+   vorticity.cxx has no effect here and is not replicated. This
+   simplification is DELIBERATELY carried forward to the nonzero-Dirichlet
+   case too (task #130-#134, 2026-07-13):
+   ``dirichlet_value_inner``/``dirichlet_value_outer`` (see ``solve_phi``'s
+   own docstring) are applied directly as ``phi_plus_pi``'s own boundary
+   value, not corrected for ``Pi_hat``'s own value at the boundary the way
+   real hermes-3's own averaging step effectively does -- consistent with,
+   not a new gap beyond, the zero-value case's own existing simplification.
 2. ``vort_sources``: the real, default-on physics feeding ``ddt(Vort)``
    and each charged species' ``energy_source`` --
 
@@ -89,6 +96,43 @@ from bsting_rf.operators.perpendicular import arakawa_bracket, bracket_std
 from bsting_rf.physics.drifts import exb_advection_term
 
 
+def sheath_phi_boundary_value(Te_boundary_col: jnp.ndarray, AA_electron: float) -> jnp.ndarray:
+    """The Te-dependent j=0-sheath radial (X) boundary value for phi,
+    ``sheath_boundary=true`` (real hermes-3, vorticity.cxx ~line
+    408-410): ``sheathmult * z_average(Te)`` at the boundary-adjacent real
+    column, ``sheathmult = log(0.5*sqrt(1/(Me_over_Mp*pi)))`` (uses ONLY
+    the electron mass ratio -- no Ge/wall_potential term here, unlike
+    ``sheath_boundary_parallel.py``'s own, separate, PARALLEL/Y sheath
+    potential formula, which this is not the same thing as). ``Te_boundary_
+    col`` is the single x-row (shape ``(1, ny, nz)``) of electron
+    temperature at the real grid column immediately inside the boundary
+    (``Te[mxg]`` for the inner side, ``Te[nx-mxg-1]`` for the outer side)
+    -- the caller is responsible for slicing the right column and for
+    broadcasting this function's ``(1, ny, 1)`` return back across the
+    boundary row and all z.
+    """
+    sheathmult = jnp.log(0.5 * jnp.sqrt(1.0 / (AA_electron * jnp.pi)))
+    teavg = jnp.mean(Te_boundary_col, axis=-1, keepdims=True)
+    return sheathmult * teavg
+
+
+def relax_phi_boundary_ddt(phi_boundary: jnp.ndarray, target: jnp.ndarray, timescale: float) -> jnp.ndarray:
+    """``phi_boundary_relax=true``'s continuous-time reinterpretation (see
+    ``config/schema.py::PhiBoundaryCondition``'s own docstring for why this
+    isn't a bit-for-bit port of the real C++'s discrete-event weight
+    formula): a genuine relaxation ODE, ``d(phi_boundary)/dt = (target -
+    phi_boundary) / timescale``, exactly mirroring ``physics/
+    relax_potential.py``'s own already-established pattern for phi1
+    itself. ``target`` is the real C++'s own Neumann-consistent target
+    (the z-averaged phi value at the boundary-adjacent real column,
+    matching ``vorticity.cxx``'s own ``phivalue`` -- see the module
+    docstring's phi_boundary_relax description) -- callers build this the
+    same way as ``sheath_phi_boundary_value``'s own column-slice-then-
+    z-average pattern, just averaging phi instead of Te.
+    """
+    return (target - phi_boundary) / timescale
+
+
 def pi_hat(
     pressures_charges_AAs: list[tuple[jnp.ndarray, float, float]], average_atomic_mass: float,
 ) -> jnp.ndarray:
@@ -123,6 +167,8 @@ def solve_phi(
     dense_preconditioned_degree: int = 20,
     dense_fixed_krylov_degree: int = 20,
     dense_fixed_krylov_dim: int = 20,
+    dirichlet_value_inner: jnp.ndarray | float = 0.0,
+    dirichlet_value_outer: jnp.ndarray | float = 0.0,
     **gmres_kwargs,
 ) -> jnp.ndarray:
     """Returns phi. ``pi_hat_field`` is ``pi_hat(...)``'s output, or 0.0 if
@@ -317,23 +363,78 @@ def solve_phi(
       ``variational_diagonal``/``banded_factorization`` above; CG's own
       ``tol``/``atol``/``maxiter`` come from ``gmres_kwargs``, same as
       ``"variational"``.
+
+    ``dirichlet_value_inner``/``dirichlet_value_outer`` (default 0.0,
+    matching this project's long-established Dirichlet(0) default): the
+    radial (X) boundary VALUE for phi's own Laplacian solve on each side
+    independently -- generalizes real hermes-3's own ``sheath_boundary``/
+    ``phi_boundary_relax`` (see ``config/schema.py::PhiBoundaryCondition``
+    for the three modes and ``physics/rhs.py`` for how these arrays get
+    built). Wired for 4 of the 5 production methods (task #130-#134,
+    2026-07-13):
+
+    - ``"dense"``/``"dense_fixed_krylov"``/``"dense_preconditioned"``
+      (all three built on ``apply_laplacian``'s own operator): the value
+      is set via ``b``'s own boundary rows below, in the SAME "value at
+      the cell FACE between the guard and first real column" convention
+      real hermes-3 itself uses (``interpolate_sheath_o1``-style:
+      ``x[mxg-1]+x[mxg] = 2*V``) -- the precomputed dense factorization
+      itself is value-independent (only depends on the OPERATOR's
+      structure), so this works with a runtime-varying (e.g. Te-dependent)
+      value with NO re-factorization needed.
+    - ``"banded"``/``"chebyshev"``/``"variational"``/``"chebyshev_cg"``
+      (all four built on ``energy_functional``'s operator): the value is
+      passed directly as these functions' own ``dirichlet_value``
+      parameter, which pins guard cells DIRECTLY to that value after
+      solving (a different, but equally valid, convention for this
+      discretization family -- confirmed the precomputed banded
+      factorization is ALSO value-independent, same reasoning as dense).
+    - ``"relax"``: NOT supported -- ``physics/relax_potential.py``'s own
+      ``phi1`` state field uses a hardcoded Neumann(0) X-boundary
+      condition, architecturally a different kind of boundary treatment
+      than a Dirichlet VALUE at the solved elliptic equation's boundary
+      (there is no elliptic solve at all for this method -- see that
+      module's own docstring). Passing a nonzero value here has no effect
+      when ``method="relax"``.
     """
     b = Vort * geometry.Bxy**2 / average_atomic_mass
     mxg, nx = geometry.mxg, Vort.shape[0]
     ix = jnp.arange(nx)[:, None, None]
-    boundary_rows = (ix == mxg - 1) | (ix == mxg - 2) | (ix == nx - mxg) | (ix == nx - mxg + 1)
-    b = jnp.where(boundary_rows, 0.0, b)
+    # "dense"-family convention: row mxg-1/nx-mxg hold the boundary VALUE
+    # (x[mxg-1]+x[mxg] = 2*V, interpolate_sheath_o1-style); the paired
+    # "copy" row (mxg-2/nx-mxg+1) always stays 0 regardless of V, per
+    # apply_laplacian's own structure -- see this function's own docstring.
+    inner_value_row = ix == mxg - 1
+    inner_copy_row = ix == mxg - 2
+    outer_value_row = ix == nx - mxg
+    outer_copy_row = ix == nx - mxg + 1
+    b = jnp.where(inner_value_row, 2.0 * dirichlet_value_inner, b)
+    b = jnp.where(outer_value_row, 2.0 * dirichlet_value_outer, b)
+    b = jnp.where(inner_copy_row | outer_copy_row, 0.0, b)
+
+    # "energy_functional"-family convention: dirichlet_value is pinned
+    # DIRECTLY at every guard-cell row (both mxg-1/mxg-2 on the inner
+    # side, nx-mxg/nx-mxg+1 on the outer) -- see this function's own
+    # docstring for why this differs from the dense-family convention
+    # above, and why both are equally valid for their own discretization.
+    inner_rows = ix < mxg
+    outer_rows = ix >= nx - mxg
+    dirichlet_value_full = jnp.where(
+        inner_rows, dirichlet_value_inner, jnp.where(outer_rows, dirichlet_value_outer, 0.0)
+    )
+    dirichlet_value_full = jnp.broadcast_to(dirichlet_value_full, Vort.shape)
 
     if method == "variational":
         C = average_atomic_mass / geometry.Bxy**2
         cg_kwargs = {k: v for k, v in gmres_kwargs.items() if k in ("tol", "atol", "maxiter")}
         phi_plus_pi = solve_laplacian_variational(
-            Vort, C, geometry, x0=x0, diagonal=variational_diagonal, **cg_kwargs
+            Vort, C, geometry, x0=x0, diagonal=variational_diagonal,
+            dirichlet_value=dirichlet_value_full, **cg_kwargs
         )
     elif method == "banded":
         C = average_atomic_mass / geometry.Bxy**2
         phi_plus_pi = solve_laplacian_variational_banded(
-            Vort, banded_factorization, geometry=geometry, C=C
+            Vort, banded_factorization, geometry=geometry, C=C, dirichlet_value=dirichlet_value_full,
         )
     elif method == "chebyshev":
         C = average_atomic_mass / geometry.Bxy**2
@@ -341,12 +442,14 @@ def solve_phi(
             Vort, C, geometry, x0=x0, tol=chebyshev_tol, atol=chebyshev_atol,
             chunk_degree=chebyshev_chunk_degree, max_degree=chebyshev_max_degree,
             lambda_min=chebyshev_lambda_min, lambda_max=chebyshev_lambda_max,
+            dirichlet_value=dirichlet_value_full,
         )
     elif method == "chebyshev_cg":
         C = average_atomic_mass / geometry.Bxy**2
         cg_kwargs = {k: v for k, v in gmres_kwargs.items() if k in ("tol", "atol", "maxiter")}
         phi_plus_pi = solve_laplacian_variational(
-            Vort, C, geometry, x0=x0, preconditioner=chebyshev_cg_preconditioner, **cg_kwargs
+            Vort, C, geometry, x0=x0, preconditioner=chebyshev_cg_preconditioner,
+            dirichlet_value=dirichlet_value_full, **cg_kwargs
         )
     elif method == "dense_preconditioned":
         C = average_atomic_mass / geometry.Bxy**2

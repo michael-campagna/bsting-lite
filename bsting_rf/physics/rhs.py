@@ -166,7 +166,18 @@ from bsting_rf.physics.quasineutral import quasineutral_density
 from bsting_rf.physics.fixed_fraction_ions import fixed_fraction_density
 from bsting_rf.physics.fixed_fraction_radiation import fixed_fraction_radiated_power
 from bsting_rf.physics.recycling import target_recycling_source
-from bsting_rf.physics.sheath_boundary_parallel import ion_boundary_values
+from bsting_rf.physics.sheath_boundary_parallel import (
+    apply_phi_wall_floor,
+    dirichlet_o2,
+    electron_sheath_heat_flux,
+    electron_velocity,
+    free_boundary_phisheath,
+    interpolate_sheath_o1,
+    ion_boundary_values,
+    ion_sum_term,
+    limit_free,
+    zero_current_phi,
+)
 from bsting_rf.physics.sound_speed import sound_speed as _sound_speed
 from bsting_rf.physics.state import State
 from bsting_rf.physics.thermal_force import electron_ion_thermal_force, ion_ion_thermal_force
@@ -186,6 +197,8 @@ from bsting_rf.physics.vorticity import (
     exb_advection_vort,
     parallel_current_vort_source,
     pi_hat,
+    relax_phi_boundary_ddt,
+    sheath_phi_boundary_value,
     solve_phi,
 )
 from bsting_rf.physics.zero_current import zero_current_velocity
@@ -831,21 +844,40 @@ def _apply_fixed_fraction_radiation(working: Working, config: RunConfig, geometr
 
 
 def _apply_sheath_boundary(
-    working: Working, config: RunConfig, transform: FCITransform
+    working: Working, config: RunConfig, transform: FCITransform, fv_geometry: FVGeometry,
+    phi: jnp.ndarray | None,
 ) -> dict[str, dict[str, jnp.ndarray]]:
     """Returns {species_name: {"Nlim_up_bndry": ..., ...}} -- the
-    ``evolve_momentum``/``evolve_pressure`` ``*_bndry`` kwargs (pressure
-    override not wired into evolve_pressure yet -- see its signature; only
-    evolve_momentum accepts P_up/down_bndry today)."""
+    ``evolve_momentum`` ``*_bndry`` kwargs (pressure override consumed by
+    evolve_momentum's own pressure_force term, not evolve_pressure -- see
+    its signature). Ions AND electrons both get an entry now (task #128,
+    2026-07-13 -- previously electrons were skipped entirely, and the
+    electron sheath heat-flux energy_source sink wasn't ported at all; see
+    physics/sheath_boundary_parallel.py's own module docstring for the
+    full phi-branch derivation this implements).
+
+    ``phi`` selects which of sheath_boundary_parallel.cxx's two branches
+    applies, exactly matching the real C++'s own ``IS_SET_NOBOUNDARY(state
+    ["fields"]["phi"])`` check: ``None`` (no vorticity, or vorticity not
+    yet solved this call) -> the zero-current branch (``zero_current_phi``,
+    needs every ion species' own ``ion_sum_term`` contribution); an actual
+    array (vorticity already solved phi earlier this same rhs() call) ->
+    the free-boundary branch (``free_boundary_phisheath``, using phi's own
+    real FCI-interpolated same-direction neighbor).
+    """
     overrides: dict[str, dict[str, jnp.ndarray]] = {}
     electron = next((sp for sp in config.species_config if sp.is_electron), None)
     if electron is None:
         return overrides
 
     we = working[electron.name]
-    Ne, Te = we["N"], we["T"]
+    Ne, Te, Pe = we["N"], we["T"], we["P"]
     Ne_up, Ne_down = yup(Ne, transform), ydown(Ne, transform)
     Te_up, Te_down = yup(Te, transform), ydown(Te, transform)
+    Pe_up, Pe_down = yup(Pe, transform), ydown(Pe, transform)
+
+    ion_sum_fwd = jnp.zeros_like(Ne)
+    ion_sum_bwd = jnp.zeros_like(Ne)
 
     for sp in config.species_config:
         if sp.is_electron or sp.charge == 0.0:
@@ -872,6 +904,70 @@ def _apply_sheath_boundary(
             "P_up_bndry": Pi_next_fwd,
             "P_down_bndry": Pi_next_bwd,
         }
+
+        # Only needed for the zero-current phi branch below, but cheap
+        # enough to always accumulate (avoids a second pass over species).
+        ion_sum_fwd = ion_sum_fwd + ion_sum_term(
+            Ni, Ni_down, Ti, Ti_down, Ne, Ne_down, Te, Te_down, sp.charge, sp.AA,
+        )
+        ion_sum_bwd = ion_sum_bwd + ion_sum_term(
+            Ni, Ni_up, Ti, Ti_up, Ne, Ne_up, Te, Te_up, sp.charge, sp.AA,
+        )
+
+    Me = electron.AA
+    Ge = 0.0  # real C++ default (secondary_electron_coef)
+    wall_potential = 0.0  # real C++ default
+
+    Ne_next_fwd = limit_free(Ne, Ne_down)
+    Ne_next_bwd = limit_free(Ne, Ne_up)
+    Te_next_fwd = limit_free(Te, Te_down)
+    Te_next_bwd = limit_free(Te, Te_up)
+    Pe_next_fwd = limit_free(Pe, Pe_down)
+    Pe_next_bwd = limit_free(Pe, Pe_up)
+
+    Te_sh_fwd = interpolate_sheath_o1(Te, Te_next_fwd)
+    Te_sh_bwd = interpolate_sheath_o1(Te, Te_next_bwd)
+    Ne_sh_fwd = interpolate_sheath_o1(Ne, Ne_next_fwd)
+    Ne_sh_bwd = interpolate_sheath_o1(Ne, Ne_next_bwd)
+
+    if phi is not None:
+        phi_up, phi_down = yup(phi, transform), ydown(phi, transform)
+        phisheath_raw_fwd = free_boundary_phisheath(phi, phi_up)
+        phisheath_raw_bwd = free_boundary_phisheath(phi, phi_down)
+    else:
+        phisheath_raw_fwd = zero_current_phi(ion_sum_fwd, Te, Me, Ge, wall_potential)
+        phisheath_raw_bwd = zero_current_phi(ion_sum_bwd, Te, Me, Ge, wall_potential)
+
+    phisheath_fwd = apply_phi_wall_floor(phisheath_raw_fwd, wall_potential)
+    phisheath_bwd = apply_phi_wall_floor(phisheath_raw_bwd, wall_potential)
+
+    Ve_sheath_fwd = electron_velocity(+1.0, Te_sh_fwd, phisheath_fwd, wall_potential, Me, Ge)
+    Ve_sheath_bwd = electron_velocity(-1.0, Te_sh_bwd, phisheath_bwd, wall_potential, Me, Ge)
+
+    Ve_this = we["V"]
+    overrides[electron.name] = {
+        "Nlim_up_bndry": Ne_next_fwd,
+        "Nlim_down_bndry": Ne_next_bwd,
+        "V_up_bndry": dirichlet_o2(Ve_this, Ve_sheath_fwd),
+        "V_down_bndry": dirichlet_o2(Ve_this, Ve_sheath_bwd),
+        "P_up_bndry": Pe_next_fwd,
+        "P_down_bndry": Pe_next_bwd,
+    }
+
+    heat_flux_fwd = electron_sheath_heat_flux(
+        +1.0, Te_sh_fwd, Ne_sh_fwd, phisheath_fwd, wall_potential, Ve_sheath_fwd, Me,
+        fv_geometry.cellarea_yup, fv_geometry.cellvolume, Ge,
+    )
+    heat_flux_bwd = electron_sheath_heat_flux(
+        -1.0, Te_sh_bwd, Ne_sh_bwd, phisheath_bwd, wall_potential, Ve_sheath_bwd, Me,
+        fv_geometry.cellarea_ydown, fv_geometry.cellvolume, Ge,
+    )
+    we["energy_source"] = (
+        we["energy_source"]
+        + jnp.where(transform.forward.is_boundary, heat_flux_fwd, 0.0)
+        + jnp.where(transform.backward.is_boundary, heat_flux_bwd, 0.0)
+    )
+
     return overrides
 
 
@@ -1046,6 +1142,45 @@ def _apply_x_boundary_conditions(state: State, config: RunConfig, geometry: Geom
     return {**state, "species": species_state}
 
 
+def _resolve_phi_boundary_value(
+    bc, working: Working, config: RunConfig, geometry: Geometry, side: str, state: State,
+) -> jnp.ndarray | float:
+    """Resolves one ``PhiBoundaryCondition`` (see its own docstring) to
+    the actual per-point boundary-VALUE array/scalar ``solve_phi``'s
+    ``dirichlet_value_inner``/``_outer`` need. ``side`` is ``"inner"``/
+    ``"outer"`` -- selects which real grid column (``geometry.mxg`` or
+    ``nx-geometry.mxg-1``) ``"sheath"`` mode z-averages Te from.
+
+    ``"relax"`` mode (task #132) reads the CURRENT value of the
+    ``phi_boundary_inner``/``_outer`` auxiliary State field
+    (``physics/state.py::add_phi_boundary_relax`` -- caller's
+    responsibility to have added it, same contract as ``add_phi1`` for
+    ``vorticity_laplacian_method="relax"``), broadcast to ``(1, ny, 1)`` to
+    match ``"sheath"``'s own return shape. This value is used to solve
+    `phi` THIS call; the NEW target for the NEXT call is computed AFTER
+    the solve (from the just-solved `phi`'s own z-average at the boundary-
+    adjacent column) and integrated forward via ``physics/vorticity.py::
+    relax_phi_boundary_ddt`` in ``build_rhs``'s own ``rhs()`` body -- see
+    there. This same staggered old-value-in/new-target-out pattern is
+    already used by ``relax_potential.py``'s own ``phi1``.
+    """
+    if bc.mode == "zero":
+        return 0.0
+    if bc.mode == "sheath":
+        electron = next((sp for sp in config.species_config if sp.is_electron), None)
+        if electron is None:
+            return 0.0
+        nx = geometry.dx.shape[0]
+        ix = geometry.mxg if side == "inner" else nx - geometry.mxg - 1
+        Te_col = working[electron.name]["T"][ix : ix + 1]
+        return sheath_phi_boundary_value(Te_col, electron.AA)
+    if bc.mode == "relax":
+        key = f"phi_boundary_{side}"
+        value = state["fields"][key]
+        return value[None, :, None]
+    raise ValueError(f"Unknown PhiBoundaryCondition.mode={bc.mode!r}")
+
+
 def build_rhs(
     geometry: Geometry,
     transform: FCITransform,
@@ -1096,6 +1231,12 @@ def build_rhs(
         Vort = None
         if config.include_vorticity:
             Vort = state["fields"]["vorticity"]
+            phi_bc_inner_value = _resolve_phi_boundary_value(
+                config.vorticity_phi_boundary_inner, working, config, geometry, "inner", state,
+            )
+            phi_bc_outer_value = _resolve_phi_boundary_value(
+                config.vorticity_phi_boundary_outer, working, config, geometry, "outer", state,
+            )
             if config.vorticity_laplacian_method == "relax":
                 # phi is a genuinely time-integrated State field here (task
                 # #71, physics/relax_potential.py) -- no solve at all, just
@@ -1133,6 +1274,7 @@ def build_rhs(
                 phi = solve_phi(
                     Vort, pih, geometry, config.vorticity_average_atomic_mass,
                     method="banded", banded_factorization=vort_banded_factorization,
+                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
                 )
             elif config.vorticity_laplacian_method == "chebyshev":
                 pih = pi_hat(
@@ -1168,6 +1310,7 @@ def build_rhs(
                     chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
                     chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
                     x0=chebyshev_x0,
+                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
                 )
             elif config.vorticity_laplacian_method == "dense_fixed_krylov":
                 pih = pi_hat(
@@ -1187,6 +1330,7 @@ def build_rhs(
                     chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
                     dense_fixed_krylov_degree=config.vorticity_dense_fixed_krylov_degree,
                     dense_fixed_krylov_dim=config.vorticity_dense_fixed_krylov_dim,
+                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
                 )
             elif config.vorticity_laplacian_method == "dense":
                 pih = pi_hat(
@@ -1202,6 +1346,7 @@ def build_rhs(
                     factorization=vort_factorization,
                     tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
                     restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
+                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
                 )
             else:
                 # RunConfig.validate() already rejects this at config-build
@@ -1237,7 +1382,7 @@ def build_rhs(
         _apply_thermal_conduction(working, config, transform)
         overrides = {}
         if config.include_sheath_boundary_parallel:
-            overrides = _apply_sheath_boundary(working, config, transform)
+            overrides = _apply_sheath_boundary(working, config, transform, fv_geometry, phi)
         if config.include_target_recycling:
             _apply_target_recycling(working, config, overrides, fv_geometry)
         if config.include_electron_force_balance:
@@ -1280,6 +1425,25 @@ def build_rhs(
                 # detail).
                 dstate["fields"]["phi_guess"] = (
                     (phi - phi_guess_prev) / _CHEBYSHEV_WARM_START_EPSILON
+                )
+            if (
+                config.vorticity_phi_boundary_inner.mode == "relax"
+                and config.vorticity_laplacian_method != "relax"
+            ):
+                bc = config.vorticity_phi_boundary_inner
+                target = jnp.mean(phi[geometry.mxg], axis=-1)
+                dstate["fields"]["phi_boundary_inner"] = relax_phi_boundary_ddt(
+                    state["fields"]["phi_boundary_inner"], target, bc.relax_timescale,
+                )
+            if (
+                config.vorticity_phi_boundary_outer.mode == "relax"
+                and config.vorticity_laplacian_method != "relax"
+            ):
+                bc = config.vorticity_phi_boundary_outer
+                nx = geometry.dx.shape[0]
+                target = jnp.mean(phi[nx - geometry.mxg - 1], axis=-1)
+                dstate["fields"]["phi_boundary_outer"] = relax_phi_boundary_ddt(
+                    state["fields"]["phi_boundary_outer"], target, bc.relax_timescale,
                 )
         elif phi is not None:
             # phi is a prescribed (not time-integrated) input here -- see

@@ -53,6 +53,25 @@ def add_phi1(state: State, shape: tuple[int, int, int]) -> State:
     return {**state, "fields": {**state["fields"], "phi1": jnp.zeros(shape)}}
 
 
+def add_phi_boundary_relax(state: State, side: str, ny: int) -> State:
+    """``phi_boundary_inner``/``phi_boundary_outer`` -- the genuinely
+    time-integrated radial (X) boundary VALUE (shape ``(ny,)``, one per
+    y-plane, z-constant) for ``vorticity_phi_boundary_inner``/``_outer``'s
+    ``"relax"`` mode (real hermes-3's ``phi_boundary_relax=true``, task
+    #132) -- see ``config/schema.py::PhiBoundaryCondition``'s own docstring
+    and ``physics/vorticity.py::relax_phi_boundary_ddt``. Only present in
+    ``State`` when that side's mode is ``"relax"`` -- every other mode
+    computes its boundary value fresh each call
+    (``physics/rhs.py::_resolve_phi_boundary_value``) instead of carrying
+    it as state. Zero-initialized, matching ``add_phi1``'s own convention;
+    callers using ``mode="relax"`` are responsible for calling this (same
+    contract as ``add_phi1`` for ``vorticity_laplacian_method="relax"``)."""
+    if side not in ("inner", "outer"):
+        raise ValueError(f"side must be 'inner' or 'outer', got {side!r}")
+    key = f"phi_boundary_{side}"
+    return {**state, "fields": {**state["fields"], key: jnp.zeros((ny,))}}
+
+
 def add_phi_guess(state: State, shape: tuple[int, int, int]) -> State:
     """``phi_guess`` -- an auxiliary, fast-relaxing warm-start seed for
     ``vorticity_laplacian_method="chebyshev"`` (task #104/#110, default on
