@@ -25,6 +25,24 @@ class DriftConfig:
 
 
 @dataclass(frozen=True)
+class FixedFractionRadiationConfig:
+    """One ``fixed_fraction_<curve>`` component instance (fixed_fraction_
+    radiation.hxx) -- a fixed-fraction-impurity coronal-equilibrium
+    radiated-power sink on the electron energy equation. ``curve`` is a key
+    into ``physics/fixed_fraction_radiation.py::COOLING_CURVES`` (e.g.
+    "carbon", "argon", "hutchinson_carbon"). Multiple instances (e.g.
+    carbon + neon together) are supported via ``RunConfig.
+    fixed_fraction_radiation``'s tuple, matching how real hermes-3 lets you
+    list several ``fixed_fraction_<curve>`` components together.
+    """
+
+    curve: str
+    fraction: float
+    multiplier: float = 1.0  # real C++'s R_multiplier, default 1.0
+    name: str = ""  # for diagnostics only, matches the BOUT.inp section name
+
+
+@dataclass(frozen=True)
 class SolverConfig:
     backend: str = "diffrax"  # "diffrax" | "custom" -- see integrate/interface.py
     solver: str = "Kvaerno5"  # diffrax solver name, ignored by the custom backend
@@ -66,6 +84,12 @@ class SpeciesConfig:
 
     quasineutral: bool = False
     zero_current: bool = False
+    # fixed_fraction_ions.cxx (task #124-#127, 2026-07-13): this species'
+    # density = fixed_fraction * electron density every step -- an
+    # algebraic closure, structurally identical to quasineutral above (not
+    # a transport equation). See physics/fixed_fraction_ions.py. Mutually
+    # exclusive with evolve_density/quasineutral on the same species.
+    fixed_fraction: float | None = None
 
     # hermes-3's ``[name] type = neutral_mixed`` -- a single self-contained
     # component replacing evolve_density/momentum/pressure entirely for
@@ -184,6 +208,11 @@ class RunConfig:
     # Needs include_sheath_boundary_parallel=True (reads its ion boundary
     # overrides). Per-ion opt-in is SpeciesConfig.recycle_multiplier.
     include_target_recycling: bool = False
+    # fixed_fraction_radiation.hxx (task #124-#127, 2026-07-13) -- one
+    # entry per fixed_fraction_<curve> component instance, see
+    # FixedFractionRadiationConfig's own docstring. Each subtracts a
+    # coronal-equilibrium radiated-power term from electron energy_source.
+    fixed_fraction_radiation: tuple[FixedFractionRadiationConfig, ...] = ()
     # Self-consistent Phi (physics/vorticity.py) -- when True, phi is solved
     # from state["fields"]["vorticity"] every rhs() call instead of being a
     # prescribed external input; supersedes drift.enable_exb_drift's

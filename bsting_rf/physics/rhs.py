@@ -163,6 +163,8 @@ from bsting_rf.operators.parallel import grad_par
 from bsting_rf.physics.boundary_x import XBoundaryCondition, apply_x_boundary
 from bsting_rf.physics.drifts import diamagnetic_drift_sources, exb_advection_term, exb_parallel_force
 from bsting_rf.physics.quasineutral import quasineutral_density
+from bsting_rf.physics.fixed_fraction_ions import fixed_fraction_density
+from bsting_rf.physics.fixed_fraction_radiation import fixed_fraction_radiated_power
 from bsting_rf.physics.recycling import target_recycling_source
 from bsting_rf.physics.sheath_boundary_parallel import ion_boundary_values
 from bsting_rf.physics.sound_speed import sound_speed as _sound_speed
@@ -251,8 +253,15 @@ def _resolve_closures(working: Working, config: RunConfig) -> None:
     needed by any configuration validated so far: e.g. electrons under
     quasineutral+zero_current are resolved from ion species that evolve
     their own density/momentum directly)."""
+    electron = next((s for s in config.species_config if s.is_electron), None)
     for sp in config.species_config:
         w = working[sp.name]
+        if sp.fixed_fraction is not None:
+            # fixed_fraction_ions.cxx: this species' density = fraction *
+            # electron density -- see physics/fixed_fraction_ions.py.
+            w["N"] = fixed_fraction_density(working[electron.name]["N"], sp.fixed_fraction)
+            w["T"] = w["P"] / jnp.maximum(w["N"], sp.density_floor)
+
         if sp.quasineutral:
             charge_density_other = sum(
                 (other.charge * working[other.name]["N"])
@@ -802,6 +811,25 @@ def _apply_charge_exchange_cross_isotope(working: Working, config: RunConfig) ->
             wiB["collision_frequency"] = wiB["collision_frequency"] + result["ion_rate"]
 
 
+def _apply_fixed_fraction_radiation(working: Working, config: RunConfig, geometry: Geometry) -> None:
+    """fixed_fraction_radiation.hxx: one call per configured (curve,
+    fraction) entry (``config.fixed_fraction_radiation``), each subtracting
+    its own coronal-equilibrium radiated-power term from the electron
+    energy_source -- see physics/fixed_fraction_radiation.py's own
+    docstring. Independent of any SpeciesConfig.fixed_fraction species
+    (real hermes-3 computes Ni=fraction*Ne internally here too)."""
+    if not config.fixed_fraction_radiation:
+        return
+    electron = next((s for s in config.species_config if s.is_electron), None)
+    we = working[electron.name]
+    for entry in config.fixed_fraction_radiation:
+        radiation = fixed_fraction_radiated_power(
+            we["N"], we["T"], geometry.J, entry.curve, entry.fraction,
+            config.normalization, multiplier=entry.multiplier,
+        )
+        we["energy_source"] = we["energy_source"] - radiation
+
+
 def _apply_sheath_boundary(
     working: Working, config: RunConfig, transform: FCITransform
 ) -> dict[str, dict[str, jnp.ndarray]]:
@@ -1201,6 +1229,7 @@ def build_rhs(
             _apply_charge_exchange(working, config)
         if config.include_charge_exchange_cross_isotope:
             _apply_charge_exchange_cross_isotope(working, config)
+        _apply_fixed_fraction_radiation(working, config, geometry)
         if config.include_electron_viscosity:
             _apply_electron_viscosity(working, config, geometry, transform, fv_geometry)
         if config.include_ion_viscosity:
