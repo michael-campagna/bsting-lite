@@ -1,10 +1,24 @@
 """Hydrogen charge exchange, ported from hermes-3's
-hydrogen_charge_exchange.cxx -- same-isotope case only
-(``atom1 + ion1 -> ion2 + atom2`` with ``atom1 == atom2`` and
-``ion1 == ion2``, e.g. ``h + h+ -> h+ + h``); the cross-isotope case
-(``h + d+ -> h+ + d``, needing a second real ion/neutral species pair of a
-different isotope) is not ported -- this project has no deuterium/tritium
-species.
+hydrogen_charge_exchange.cxx. Two cases, both sharing the same underlying
+``calculate_rates`` formula (Amjuel reaction 3.1.8) but different
+particle-transfer bookkeeping:
+
+- ``hydrogen_charge_exchange_same_isotope``/``..._energy``: ``atom1 ==
+  atom2`` and ``ion1 == ion2`` (e.g. ``h + h+ -> h+ + h``) -- no net
+  particle transfer between species (skipped in the real C++ via its own
+  ``if ((&atom1 != &atom2) or (&ion1 != &ion2))`` guard), only momentum/
+  energy exchange.
+- ``hydrogen_charge_exchange_cross_isotope`` (added 2026-07-13, task
+  #120): the general ``atom1 + ion1 -> ion2 + atom2`` case with four
+  *distinct* species (e.g. ``h + d+ -> h+ + d`` -- ``register_cx_hd`` in
+  ``hydrogen_charge_exchange.hxx``), which DOES transfer particle density
+  between the two isotopes' N (atom1 -> ion2, ion1 -> atom2), in addition
+  to the momentum/energy exchange the same-isotope case already has.
+  Requires a second real ion/neutral species pair of a different isotope
+  (AA) -- see ``tests/validation_runs/hydrogen_charge_exchange_cross_
+  isotope_curved`` for the validation setup (a synthetic "d"/"d+" AA=2.0
+  pair on the same real curved grid, since this project has no genuine
+  deuterium physics elsewhere).
 
     p + H(1s) -> H(1s) + p   (Amjuel reaction 3.1.8, page 43)
 
@@ -123,3 +137,81 @@ def hydrogen_charge_exchange_same_isotope_energy(
     atom_energy_source = ion_energy - atom_energy + 0.5 * AA_ion * R * dv_sq
     ion_energy_source = atom_energy - ion_energy + 0.5 * AA_atom * R * dv_sq
     return atom_energy_source, ion_energy_source
+
+
+def hydrogen_charge_exchange_cross_isotope(
+    N_atom1: jnp.ndarray,
+    T_atom1: jnp.ndarray,
+    V_atom1: jnp.ndarray,
+    AA_atom1: float,
+    N_ion1: jnp.ndarray,
+    T_ion1: jnp.ndarray,
+    V_ion1: jnp.ndarray,
+    AA_ion1: float,
+    V_atom2: jnp.ndarray,
+    V_ion2: jnp.ndarray,
+    normalization: Normalization,
+    rate_multiplier: float = 1.0,
+    no_neutral_cx_mom_gain: bool = False,
+) -> dict[str, tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]]:
+    """General cross-isotope charge exchange, ``atom1 + ion1 -> ion2 +
+    atom2`` with all four species distinct (e.g. ``h + d+ -> h+ + d``:
+    atom1="h", ion1="d+", atom2="d", ion2="h+" -- matches
+    ``HydrogenChargeExchangeIsotope<Isotope1,Isotope2>::transform``'s own
+    ``calculate_rates(state[Isotope1], state[Isotope2+'+'],
+    state[Isotope2], state[Isotope1+'+'], ...)`` call exactly).
+
+    Unlike the same-isotope case, this DOES transfer particle density
+    (atom1 -> ion2, ion1 -> atom2) since the two isotopes are tracked as
+    genuinely separate species -- the real C++'s ``if ((&atom1 != &atom2)
+    or (&ion1 != &ion2))`` guard is unconditionally true here. Only
+    atom2/ion2's *velocity* is needed (for the frictional-heating term)
+    -- their density/temperature don't enter this reaction's own rate or
+    sources.
+
+    Returns a dict with one ``(density_source, momentum_source,
+    energy_source)`` tuple per role ("atom1", "ion1", "atom2", "ion2");
+    the caller (physics/rhs.py) adds each into the corresponding real
+    species' accumulators, plus ``atom1``'s ``collision_frequency +=
+    atom_rate`` and ``ion1``'s ``collision_frequency += ion_rate``
+    (returned separately under the "atom_rate"/"ion_rate" keys, matching
+    the same-isotope function's own convention) -- see
+    ``add(atom1["collision_frequency"], atom_rate); add(ion1[...],
+    ion_rate);`` in the real ``calculate_rates``.
+    """
+    sigmav = hydrogen_cx_rate_coefficient(T_atom1, AA_atom1, T_ion1, AA_ion1, normalization, rate_multiplier)
+    R = N_atom1 * N_ion1 * sigmav
+
+    atom_mom = R * AA_atom1 * V_atom1
+    ion_mom = R * AA_ion1 * V_ion1
+    atom_energy = 1.5 * R * T_atom1
+    ion_energy = 1.5 * R * T_ion1
+
+    ion2_gain_mom = atom_mom if not no_neutral_cx_mom_gain else jnp.zeros_like(atom_mom)
+
+    atom1_ds = -R
+    ion1_ds = -R
+    atom2_ds = R
+    ion2_ds = R
+
+    atom1_ms = -atom_mom
+    ion1_ms = -ion_mom
+    atom2_ms = ion_mom
+    ion2_ms = ion2_gain_mom
+
+    atom1_es = -atom_energy
+    ion1_es = -ion_energy
+    atom2_es = ion_energy + 0.5 * AA_ion1 * R * (V_atom2 - V_ion1) ** 2
+    ion2_es = atom_energy + 0.5 * AA_atom1 * R * (V_ion2 - V_atom1) ** 2
+
+    atom_rate = N_ion1 * sigmav
+    ion_rate = N_atom1 * sigmav
+
+    return {
+        "atom1": (atom1_ds, atom1_ms, atom1_es),
+        "ion1": (ion1_ds, ion1_ms, ion1_es),
+        "atom2": (atom2_ds, atom2_ms, atom2_es),
+        "ion2": (ion2_ds, ion2_ms, ion2_es),
+        "atom_rate": atom_rate,
+        "ion_rate": ion_rate,
+    }

@@ -21,6 +21,12 @@ SPECIES_TYPE_FLAGS = {
     "quasineutral": "quasineutral",
     "zero_current": "zero_current",
     "neutral_mixed": "neutral_mixed",
+    # anomalous_diffusion.cxx (2D z-averaged) vs anomalous_diffusion_3d.cxx
+    # (below, SPECIES_TYPE_HANDLED_ELSEWHERE) are hermes-3's own two
+    # distinct per-species component *choices* for the same anomalous_D/
+    # chi/nu numbers -- physics/anomalous_diffusion.py, selected via
+    # SpeciesConfig.anomalous_diffusion_z_averaged.
+    "anomalous_diffusion": "anomalous_diffusion_z_averaged",
 }
 
 # type= entries recognized but handled via their own dedicated BOUT.inp

@@ -36,8 +36,11 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
     2. Closures (quasineutral/zero_current): derive N or V for species that
        don't evolve them directly, from other species' already-resolved
        N/V. (``_resolve_closures``)
-    3. anomalous_diffusion_3d: adds density/momentum/energy_source
-       contributions per species. (``_apply_anomalous_diffusion``)
+    3. anomalous_diffusion_3d (default) / anomalous_diffusion (2D
+       z-averaged, opt-in per species via
+       ``SpeciesConfig.anomalous_diffusion_z_averaged``): adds
+       density/momentum/energy_source contributions per species.
+       (``_apply_anomalous_diffusion``)
     4. diamagnetic_drift (gated by ``config.drift.enable_diamagnetic_drift``):
        an Arakawa-bracket density/momentum/energy_source correction per
        charged species, purely algebraic (no cross-species coupling, no
@@ -58,27 +61,49 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
     5b. thermal_force (gated by ``config.include_thermal_force``):
         electron-ion (0.71 Z^2 n Grad_par(Te)) and ion-ion (light/heavy
         pairs only) parallel thermal force momentum_source contributions.
-        (``_apply_thermal_force``)
-    5c. electron_viscosity / ion_viscosity (gated by
-        ``config.include_{electron,ion}_viscosity``, parallel-only scope):
-        Braginskii parallel viscosity momentum_source (and, for ions,
-        energy_source heating) contributions -- both need
-        collision_frequency, so must run after collisions.
-        (``_apply_electron_viscosity``, ``_apply_ion_viscosity``)
-    5c-2. thermal_conduction (gated per-species by
-        ``SpeciesConfig.thermal_conduction``, matching
-        ``anomalous_diffusion_3d``'s per-species-not-RunConfig-level
-        gating): parallel heat conduction, ``kappa_par = kappa_coefficient *
-        Pfloor * tau / AA`` from ``collision_frequency`` (must run after
-        collisions); stored into ``working[name]["kappa_par"]`` for
-        ``_finally_pass`` to hand to ``evolve_pressure``.
-        (``_apply_thermal_conduction``)
+        Does not touch or read collision_frequency, so its position
+        relative to 5d below doesn't matter. (``_apply_thermal_force``)
     5d. ionisation / recombination / charge_exchange (gated by
         ``config.include_{ionisation,recombination,charge_exchange}``):
         AMJUEL/Amjuel atomic reaction rates for every (neutral, ion)
         SpeciesConfig pair with matching AA (this project's "same isotope"
-        proxy). (``_apply_ionisation``, ``_apply_recombination``,
+        proxy). ``_apply_charge_exchange`` also *adds* to both species'
+        collision_frequency (matching hydrogen_charge_exchange.cxx's own
+        ``add(atom1["collision_frequency"], atom_rate); add(ion1[...],
+        ion_rate);``) -- must run before 5c/5c-2 below, which *read*
+        collision_frequency. (``_apply_ionisation``, ``_apply_recombination``,
         ``_apply_charge_exchange``)
+    5c. electron_viscosity / ion_viscosity (gated by
+        ``config.include_{electron,ion}_viscosity``, parallel-only scope):
+        Braginskii parallel viscosity momentum_source (and, for ions,
+        energy_source heating) contributions -- both need the *complete*
+        collision_frequency (collisions + charge_exchange), so must run
+        after both. Real hermes-3's own validated component order confirms
+        this: ``reactions`` is listed before ``thermal_force,
+        electron_viscosity, ion_viscosity`` in every combined-physics
+        BOUT.inp this project has built (e.g. task #115's widest-combo
+        reference). (``_apply_electron_viscosity``, ``_apply_ion_viscosity``)
+    5c-2. thermal_conduction (gated per-species by
+        ``SpeciesConfig.thermal_conduction``, matching
+        ``anomalous_diffusion_3d``'s per-species-not-RunConfig-level
+        gating): parallel heat conduction, ``kappa_par = kappa_coefficient *
+        Pfloor * tau / AA`` from ``collision_frequency`` -- same complete-
+        collision_frequency requirement as 5c, must also run after 5d.
+        Found 2026-07-13 (task #118): with this step positioned *before*
+        charge_exchange (as it originally was here), kappa_par_h+ was
+        missing charge_exchange's own collision_frequency contribution --
+        confirmed by isolating the exact deficit at a real grid point and
+        finding it matches hydrogen_charge_exchange_same_isotope's own
+        ``ion_rate`` there to 10 significant figures. Real hermes-3 doesn't
+        have this failure mode at all: EvolvePressure's kappa_par is built
+        in the scheduler's second ("finally") pass, which always runs after
+        every component's first ("transform") pass regardless of listed
+        component order, so it never sees a partially-accumulated
+        collision_frequency. bsting_rf's rhs() is a single fixed-order pass
+        (see this module's own docstring), so it must instead get this
+        ordering right explicitly. Stored into
+        ``working[name]["kappa_par"]`` for ``_finally_pass`` to hand to
+        ``evolve_pressure``. (``_apply_thermal_conduction``)
     6. sheath_boundary_parallel: computes the boundary-guard overrides
        (Ni_next/Pi_next/Vi_next) evolve_momentum needs at points where a
        field line leaves the domain. (``_apply_sheath_boundary``)
@@ -123,6 +148,7 @@ from bsting_rf.physics.evolve_momentum import evolve_momentum
 from bsting_rf.physics.evolve_pressure import evolve_pressure
 from bsting_rf.physics.neutral_mixed import neutral_mixed as _neutral_mixed
 from bsting_rf.physics.anomalous_diffusion_3d import anomalous_diffusion_3d
+from bsting_rf.physics.anomalous_diffusion import anomalous_diffusion as _anomalous_diffusion_z_averaged
 from bsting_rf.physics.collisions import (
     collide,
     electron_electron_collision_frequency,
@@ -149,6 +175,7 @@ from bsting_rf.physics.amjuel_hyd_recombination import amjuel_hyd_recombination
 from bsting_rf.physics.hydrogen_charge_exchange import (
     hydrogen_charge_exchange_same_isotope,
     hydrogen_charge_exchange_same_isotope_energy,
+    hydrogen_charge_exchange_cross_isotope,
 )
 from bsting_rf.physics.relax_potential import relax_potential_ddt_phi1
 from bsting_rf.physics.vorticity import (
@@ -246,21 +273,27 @@ def _resolve_closures(working: Working, config: RunConfig) -> None:
 
 def _apply_anomalous_diffusion(
     working: Working, config: RunConfig, dagp_fv_factors: dict[str, jnp.ndarray] | None,
-    mxg: int,
+    mxg: int, geometry: Geometry,
 ) -> None:
     for sp in config.species_config:
         if sp.anomalous_D is None and sp.anomalous_chi is None and sp.anomalous_nu is None:
             continue
-        if dagp_fv_factors is None:
-            raise ValueError(
-                f"species '{sp.name}' has anomalous diffusion coefficients set but no "
-                "dagp_fv_factors were given to build_rhs()"
-            )
         w = working[sp.name]
-        ds, ms, es = anomalous_diffusion_3d(
-            w["N"], sp.AA, dagp_fv_factors, mxg, T=w["T"], V=w["V"],
-            D=sp.anomalous_D, chi=sp.anomalous_chi, nu=sp.anomalous_nu,
-        )
+        if sp.anomalous_diffusion_z_averaged:
+            ds, ms, es = _anomalous_diffusion_z_averaged(
+                w["N"], sp.AA, geometry, T=w["T"], V=w["V"],
+                D=sp.anomalous_D, chi=sp.anomalous_chi, nu=sp.anomalous_nu,
+            )
+        else:
+            if dagp_fv_factors is None:
+                raise ValueError(
+                    f"species '{sp.name}' has anomalous diffusion coefficients set but no "
+                    "dagp_fv_factors were given to build_rhs()"
+                )
+            ds, ms, es = anomalous_diffusion_3d(
+                w["N"], sp.AA, dagp_fv_factors, mxg, T=w["T"], V=w["V"],
+                D=sp.anomalous_D, chi=sp.anomalous_chi, nu=sp.anomalous_nu,
+            )
         w["density_source"] = w["density_source"] + ds
         w["momentum_source"] = w["momentum_source"] + ms
         w["energy_source"] = w["energy_source"] + es
@@ -722,6 +755,53 @@ def _apply_charge_exchange(working: Working, config: RunConfig) -> None:
         wi["collision_frequency"] = wi["collision_frequency"] + ion_rate
 
 
+def _apply_charge_exchange_cross_isotope(working: Working, config: RunConfig) -> None:
+    """hydrogen_charge_exchange.cxx, cross-isotope case (e.g. h + d+ -> h+
+    + d) -- see physics/hydrogen_charge_exchange.py::
+    hydrogen_charge_exchange_cross_isotope's docstring. Applies the
+    reaction for every ORDERED pair of distinct-AA (neutral, ion) groups
+    (nA, iA) / (nB, iB): atom1=nA, ion1=iB, atom2=nB, ion2=iA -- matching
+    real hermes-3 registering both "h + d+ -> h+ + d" and
+    "d + h+ -> d+ + h" as separate components when multiple isotopes are
+    present (this double loop with the ``nA.AA == nB.AA`` skip visits both
+    orderings of every distinct-isotope pair, so both reactions are
+    applied without double-registering anything). Also writes to
+    collision_frequency (atom1=nA, ion1=iB), so -- like _apply_charge_
+    exchange above -- must run before ion_viscosity/electron_viscosity/
+    thermal_conduction."""
+    pairs = _neutral_ion_pairs(config)
+    for nA, iA in pairs:
+        for nB, iB in pairs:
+            if nA.AA == nB.AA:
+                continue
+            wnA, wiA = working[nA.name], working[iA.name]
+            wnB, wiB = working[nB.name], working[iB.name]
+            result = hydrogen_charge_exchange_cross_isotope(
+                wnA["N"], wnA["T"], wnA["V"], nA.AA,
+                wiB["N"], wiB["T"], wiB["V"], iB.AA,
+                wnB["V"], wiA["V"],
+                config.normalization,
+            )
+            ds1, ms1, es1 = result["atom1"]
+            ds2, ms2, es2 = result["ion1"]
+            ds3, ms3, es3 = result["atom2"]
+            ds4, ms4, es4 = result["ion2"]
+            wnA["density_source"] = wnA["density_source"] + ds1
+            wnA["momentum_source"] = wnA["momentum_source"] + ms1
+            wnA["energy_source"] = wnA["energy_source"] + es1
+            wiB["density_source"] = wiB["density_source"] + ds2
+            wiB["momentum_source"] = wiB["momentum_source"] + ms2
+            wiB["energy_source"] = wiB["energy_source"] + es2
+            wnB["density_source"] = wnB["density_source"] + ds3
+            wnB["momentum_source"] = wnB["momentum_source"] + ms3
+            wnB["energy_source"] = wnB["energy_source"] + es3
+            wiA["density_source"] = wiA["density_source"] + ds4
+            wiA["momentum_source"] = wiA["momentum_source"] + ms4
+            wiA["energy_source"] = wiA["energy_source"] + es4
+            wnA["collision_frequency"] = wnA["collision_frequency"] + result["atom_rate"]
+            wiB["collision_frequency"] = wiB["collision_frequency"] + result["ion_rate"]
+
+
 def _apply_sheath_boundary(
     working: Working, config: RunConfig, transform: FCITransform
 ) -> dict[str, dict[str, jnp.ndarray]]:
@@ -867,6 +947,8 @@ def _finally_pass(
                 temperature_floor_eV_normalized=0.1 / config.normalization.Tnorm,
                 collision_frequency=w["collision_frequency"],
                 neutral_lmax=0.1 / config.normalization.rho_s0,
+                neutral_conduction=sp.neutral_mixed_conduction,
+                neutral_viscosity=sp.neutral_mixed_viscosity,
             )
             entry = {"density": ddt_N, "momentum": ddt_NV, "pressure": ddt_P}
             dstate_species[sp.name] = entry
@@ -979,7 +1061,7 @@ def build_rhs(
         state = _apply_x_boundary_conditions(state, config, geometry)
         working = _build_working_species(state, config)
         _resolve_closures(working, config)
-        _apply_anomalous_diffusion(working, config, dagp_fv_factors, geometry.mxg)
+        _apply_anomalous_diffusion(working, config, dagp_fv_factors, geometry.mxg, geometry)
         if config.drift.enable_diamagnetic_drift:
             _apply_diamagnetic_drift(working, config, geometry)
         phi = None
@@ -1111,17 +1193,19 @@ def build_rhs(
             _apply_collisions(working, config)
         if config.include_thermal_force:
             _apply_thermal_force(working, config, geometry, transform)
-        if config.include_electron_viscosity:
-            _apply_electron_viscosity(working, config, geometry, transform, fv_geometry)
-        if config.include_ion_viscosity:
-            _apply_ion_viscosity(working, config, geometry, transform, fv_geometry)
-        _apply_thermal_conduction(working, config, transform)
         if config.include_ionisation:
             _apply_ionisation(working, config)
         if config.include_recombination:
             _apply_recombination(working, config)
         if config.include_charge_exchange:
             _apply_charge_exchange(working, config)
+        if config.include_charge_exchange_cross_isotope:
+            _apply_charge_exchange_cross_isotope(working, config)
+        if config.include_electron_viscosity:
+            _apply_electron_viscosity(working, config, geometry, transform, fv_geometry)
+        if config.include_ion_viscosity:
+            _apply_ion_viscosity(working, config, geometry, transform, fv_geometry)
+        _apply_thermal_conduction(working, config, transform)
         overrides = {}
         if config.include_sheath_boundary_parallel:
             overrides = _apply_sheath_boundary(working, config, transform)

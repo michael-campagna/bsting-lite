@@ -44,7 +44,7 @@ Status legend:
 | hermes-3 component | Status | Notes |
 |---|---|---|
 | `anomalous_diffusion_3d.cxx` | ✅ | `physics/anomalous_diffusion_3d.py`, the real non-orthogonal (dagp_fv) FCI operator |
-| `anomalous_diffusion.cxx` | ⏸️ | Older z-averaged variant; anomalous_diffusion_3d is the one every real FCI example uses |
+| `anomalous_diffusion.cxx` | 🟡 | Ported (`physics/anomalous_diffusion.py`) and wired into `physics/rhs.py` via `SpeciesConfig.anomalous_diffusion_z_averaged` (task #118, 2026-07-13) — the older 2D z-averaged, tokamak-style alternative to `anomalous_diffusion_3d.py` (density/momentum/energy sources driven by user-specified D/chi/nu diffusion coefficients). **Cannot be validated against real hermes-3 on any grid this project can build (confirmed task #119, 2026-07-13, two independent crashes, not merely assumed)**: real hermes-3's own `AnomalousDiffusion::transform()` is structurally incompatible with the FCI paralleltransform this whole project uses — its default Y-boundary handling throws `"FCI should never use this iterator"`, and even bypassing that (`anomalous_sheath_flux=true`) its own `Div_a_Grad_perp_upwind_flows` operator asserts `f.hasParallelSlices()`, which FCI fields never satisfy. Same permanently-out-of-validation-scope class as `classical_diffusion.cxx` below — not a bsting_rf bug, a real hermes-3/FCI incompatibility. The port is kept (correct, self-contained, matches the C++ formula) but its status is "ported, cannot be validated here", not "validated" — see `physics/anomalous_diffusion.py`'s own docstring for the full finding. |
 | `anomalous_diffusion_nonorthog.cxx` | ⏸️ | Alternate variant |
 | `classical_diffusion.cxx` | ⏸️ | Investigated (2026-07-08): calls BOUT-dev's plain `FV::Div_a_Grad_perp` (`external/BOUT-dev/src/mesh/fv_ops.cxx:26-68`), which throws `"FCI does not work with FV methods in y direction"` (line 66-68) whenever called on an FCI mesh — confirmed directly from source, not assumed. hermes-3 itself cannot run this component on any of this project's real stellarator/FCI grids, so there is no way to generate a real hermes-3 reference to validate a port against. Structurally incompatible with FCI, not just unused by examples — same permanently-out-of-scope treatment as `full_velocity.cxx` above, for the same class of reason (compiled/runtime-incompatible with a 3D FCI metric). |
 | `neutral_parallel_diffusion.cxx` | ❌ | Alternate/simpler neutral transport, not investigated |
@@ -54,7 +54,7 @@ Status legend:
 
 | hermes-3 component | Status | Notes |
 |---|---|---|
-| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `neutral_conduction`, `neutral_viscosity`, `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning all **not** ported. Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to genuine machine precision (~1e-14) **on a flat straight-slab grid** (`tests/validation_runs/neutral_mixed_ny32`). **On a curved grid** (`neutral_mixed_curved`), root-caused 2026-07-09 (task #52): actual precision is ~1e-12 absolute (1.85e-12 worst case) — three orders of magnitude better than the previously-accepted, never-actually-measured `< 1e-8` bound, but not the same genuine machine precision the flat grid reaches. **Closed out 2026-07-09 (task #53)**: a direct source comparison against hermes-3's own `FCI::dagp_fv` found an exact formula match (ruling out a porting bug), so the residual is ordinary float64 non-associativity between two independent implementations, amplified by a locally large diffusion coefficient (`Dnn~558`, uniform across the domain) and, likely, this grid's own metric factors varying near the edge — not a formula/ordering mismatch like every other curved-grid bug this project has found and fixed (see `neutral_mixed_curved/metadata.json`'s `task_53_follow_up_2026_07_09`). Test tolerance tightened from `1e-8` to `5e-12` accordingly. **Wired into `physics/rhs.py::build_rhs` 2026-07-09** via `SpeciesConfig.neutral_mixed` (dispatched in `_finally_pass`, replacing evolve_density/momentum/pressure for that species) — previously only ever called standalone in its own parity tests. Validated end-to-end composed with collisions/vorticity/sheath/diamagnetic-drift/reactions/recycling (`tests/validation_runs/combined_edge_physics_curved`); that combined run's own larger ~1e-10/0.25%-relative floor is a *different*, inherited effect (compounding with collisions/reactions' own less-precise inputs), not this same intrinsic stencil floor. |
+| `neutral_mixed.cxx` | 🟡 | `physics/neutral_mixed.py` — "group-2 minimal": `isMMS`-specific paths, `flux_limit`/`diffusion_limit`, `freeze_low_density`, low-density/low-T source terms, preconditioning still **not** ported. **`neutral_conduction`/`neutral_viscosity` ported and validated 2026-07-13 (task #122/#123)**: `kappa_n = (5/2)*Dnn*Nlim`, `eta_n = AA*(2/5)*kappa_n` (reusing the same `Dnn`/`Nlim` already computed for the core transport), parallel piece via the same `div_par_k_grad_par_mod` operator `evolve_pressure`'s `thermal_conduction`/`ion_viscosity`/`electron_viscosity` already use, perpendicular piece via the same `dagp_fv` operator this module's own density/momentum/pressure terms already use; viscosity also adds the real C++'s own `-(2/3)*V*viscosity_source` `ddt(Pn)` correction (explicitly *not* a true viscous-heating term per the C++'s own comment). Wired via `SpeciesConfig.neutral_mixed_{conduction,viscosity}` (both real-C++-default off). Validated on the real curved grid (`tests/validation_runs/neutral_mixed_conduction_viscosity_curved`) to ~2.1e-12 absolute — matching, not exceeding, the pre-existing curved-grid floor below (same `Dnn`-driven cancellation mechanism, confirmed not a new bug). Core density+momentum+pressure+perp-diffusion+wall-BC physics validated to genuine machine precision (~1e-14) **on a flat straight-slab grid** (`tests/validation_runs/neutral_mixed_ny32`). **On a curved grid** (`neutral_mixed_curved`), root-caused 2026-07-09 (task #52): actual precision is ~1e-12 absolute (1.85e-12 worst case) — three orders of magnitude better than the previously-accepted, never-actually-measured `< 1e-8` bound, but not the same genuine machine precision the flat grid reaches. **Closed out 2026-07-09 (task #53)**: a direct source comparison against hermes-3's own `FCI::dagp_fv` found an exact formula match (ruling out a porting bug), so the residual is ordinary float64 non-associativity between two independent implementations, amplified by a locally large diffusion coefficient (`Dnn~558`, uniform across the domain) and, likely, this grid's own metric factors varying near the edge — not a formula/ordering mismatch like every other curved-grid bug this project has found and fixed (see `neutral_mixed_curved/metadata.json`'s `task_53_follow_up_2026_07_09`). Test tolerance tightened from `1e-8` to `5e-12` accordingly. **Wired into `physics/rhs.py::build_rhs` 2026-07-09** via `SpeciesConfig.neutral_mixed` (dispatched in `_finally_pass`, replacing evolve_density/momentum/pressure for that species) — previously only ever called standalone in its own parity tests. Validated end-to-end composed with collisions/vorticity/sheath/diamagnetic-drift/reactions/recycling (`tests/validation_runs/combined_edge_physics_curved`); that combined run's own larger ~1e-10/0.25%-relative floor is a *different*, inherited effect (compounding with collisions/reactions' own less-precise inputs), not this same intrinsic stencil floor. |
 | `neutral_boundary.cxx` | ⏸️ | Alternate neutral boundary condition |
 | `recycling.cxx`, `recycling_fci.cxx` | 🟡 | `physics/recycling.py`, wired via `SpeciesConfig.recycle_multiplier`/`recycle_energy_eV` + `config.include_target_recycling` (needs `include_sheath_boundary_parallel=True`). **Target-recycling branch only**: `RecyclingFCI::transform()` in the real C++ never actually computes `sol_recycle`/`pfr_recycle`/`neutral_pump` (declared, diagnosed, but dead code) — and no real FCI/stellarator example uses this component at all (confirmed by grepping every `examples/{fci,stellarator}/*/BOUT.inp`); the only real FCI-mode reference, `tests/integrated/1D-sheathtest-recycling-fci`, itself only sets `target_recycle`. Validated exactly (`~0.0`) against hermes-3's own `S{to}_target_recycle`/`E{to}_target_recycle` diagnostic channels (`tests/validation_runs/recycling_target_ny32`), plus a combined check that it composes correctly with `sheath_boundary_parallel` in the same `rhs()` call. |
 
@@ -76,7 +76,7 @@ Status legend:
 | `vorticity.cxx` — Laplacian invert (Vort → phi) | ✅ | `operators/laplacian.py`, validated to ~1.5e-8 relative (`tests/validation_runs/laplacian_ny16`) — the numerical engine. **Two swappable methods** (2026-07-09, task #55/#56): `method="dense"` (default) is this BOUT-dev-ported, non-symmetric discretization above, kept exactly as-is for hermes-3 validation; `method="variational"` is a new energy-functional/matrix-free-CG alternative (`energy_functional`/`solve_laplacian_variational`), symmetric by construction, with no large closed-over dense factorization — selected via `RunConfig.vorticity_laplacian_method`/`physics/vorticity.py::solve_phi(method=...)`. See changelog entry below for validation/benchmark results. |
 | `vorticity.cxx` — own `ddt(Vort)` equation | ✅ | `physics/vorticity.py`, wired into `physics/rhs.py` via `config.include_vorticity`. Real defaults ported: diamagnetic (Arakawa-bracket form) + its species energy_source correction, ExB advection of Vort itself, parallel current from species momentum. Validated end-to-end through `build_rhs` to ~1e-9–1e-12 (`tests/validation_runs/vorticity_ny16`). `phi_dissipation` (default true) confirmed a genuine no-op for FCI meshes (`tests/validation_runs/vorticity_phi_dissipation_ny16`) — not implemented since it can't contribute. **Not ported** (real default-*off* numerical terms): viscosity, viscosity_par, hyper-viscosity, collisional_friction, vort_dissipation, phi_sheath_dissipation, damp_core_vorticity, split_n0, phi_boundary_relax, sheath_boundary (radial). Apar/Apar_flutter electromagnetic corrections also not ported — see `electromagnetic.cxx` row. |
 | `polarisation_drift.cxx` | ⏸️ | Investigated (2026-07-06): an *alternative*, non-Boussinesq polarisation-current treatment (its own `phi_pol` Laplacian solve, using real per-point mass density instead of vorticity's constant `average_atomic_mass` approximation). Only used in hermes-3's own tokamak examples (`blob2d-vpol`, `tcv-x21`, `tokamak/turbulence`) — all non-FCI (`type = identity`/`shifted`). Never used in any FCI/stellarator example. Recommend deprioritizing pending a specific need. |
-| `relax_potential.cxx` | ⏸️ | Investigated (2026-07-06): an *alternative numerical method* for the same Phi physics vorticity.cxx already solves directly — relaxes Phi via pseudo-time-stepping instead of a direct Laplacian invert each step (same `exb_advection`/`diamagnetic`/`diamagnetic_polarisation` options as vorticity.cxx, not new physics). Only used in one tokamak example (`tokamak/recycling-dthe-drifts`, non-FCI, `type = shifted`). Recommend deprioritizing — redundant with the already-validated direct invert unless that proves too stiff/expensive in practice (a performance concern, not a missing-physics one). |
+| `relax_potential.cxx` | ✅ | **Corrected 2026-07-13** (row had gone stale — this was actually ported and validated task #71-79, 2026-07-10/11): `physics/relax_potential.py`, selected via `RunConfig.vorticity_laplacian_method="relax"` (one of the 5 production `solve_phi` methods, `physics/rhs.py`). Relaxes Phi via pseudo-time-stepping (`ddt(phi1)`) instead of a direct Laplacian invert each step, avoiding a GMRES/Chebyshev solve entirely. Validated against a real hermes-3 reference; own precision floor characterized (see `VORTICITY_SCALING_COMPARISON.md` and the task #71-79 change-log entries). |
 | `electromagnetic.cxx` | ⏸️ | Investigated (2026-07-06): the Apar solve (magnetic flutter/induction) — genuinely new physics (a Helmholtz-type elliptic equation via BOUT-dev's "naulin" iterative solver, plus new Apar/Apar_flutter terms in evolve_density/momentum/vorticity, all already structurally gated behind `state["fields"].isSet("Apar")` in this port so they're inert until this lands). Only used in one tokamak example (`linear/annulus-isothermal-he-emag`, non-FCI, `type = identity`) — never in any FCI/stellarator example. Correcting an earlier mischaracterization ("permanently out of scope") to: real remaining work, but not evidenced as needed for the stellarator scope specifically, so recommend deprioritizing alongside the other two above pending a concrete need. |
 
 **Real hermes-3 bug found**: `[vorticity] diagnose = true` crashes when `diamagnetic_bracketform = true` (the FCI default) — `outputVars()` unconditionally writes the `DivJdia` diagnostic whenever `diamagnetic = true`, but `DivJdia` is only ever allocated in the non-bracket-form (curvature-vector) branch. Worked around with `output_ddt = true` alone.
@@ -98,7 +98,7 @@ Status legend:
 |---|---|---|
 | `amjuel_hyd_ionisation.cxx` | ✅ | `physics/amjuel_hyd_ionisation.py` (+ shared machinery in `physics/amjuel_reaction.py`), wired via `config.include_ionisation`. Applies to every (neutral, ion) `SpeciesConfig` pair with matching `AA` (this project's "same isotope" proxy). Validated two ways on the real curved `fci-example-1` grid (`tests/validation_runs/atomic_reactions_curved`): each of the 4 output channels (particle/momentum/energy exchange, radiation loss) checked separately against hermes-3's own per-channel diagnostics (~1.5e-8 relative each), then the full assembled `ddt(N)/ddt(NV)/ddt(P)` checked end-to-end. |
 | `amjuel_hyd_recombination.cxx` | ✅ | `physics/amjuel_hyd_recombination.py`, wired via `config.include_recombination`. Shares `electron_reaction` with ionisation (ion/atom roles swapped, `electron_heating=13.6` eV). Same validation approach and precision as ionisation above. |
-| `hydrogen_charge_exchange.cxx` | 🟡 | `physics/hydrogen_charge_exchange.py`, wired via `config.include_charge_exchange`. **Same-isotope case only** (`h + h+ -> h+ + h`) — the cross-isotope case (`h + d+ -> h+ + d`) needs a second real ion/neutral species pair of a different isotope, which this project doesn't have. Validated against hermes-3's own `F`/`E`/`K` diagnostics (the same-isotope diagnostics don't separately expose the frictional-heating term, isolated by hand for the comparison) plus the full assembled ddt(). |
+| `hydrogen_charge_exchange.cxx` | ✅ | `physics/hydrogen_charge_exchange.py`. **Same-isotope case** (`h + h+ -> h+ + h`, `config.include_charge_exchange`) validated against hermes-3's own `F`/`E`/`K` diagnostics (the same-isotope diagnostics don't separately expose the frictional-heating term, isolated by hand for the comparison) plus the full assembled ddt(). **Cross-isotope case** (`h + d+ -> h+ + d` and its reverse `d + h+ -> d+ + h`, added task #120/#121, 2026-07-13): `hydrogen_charge_exchange_cross_isotope`, wired via `config.include_charge_exchange_cross_isotope` (applies both directions automatically — `physics/rhs.py::_apply_charge_exchange_cross_isotope` visits every ordered pair of distinct-AA species groups). Uses a synthetic "d"/"d+" AA=2.0 pair on the real curved grid (this project has no genuine deuterium physics elsewhere) — `tests/validation_runs/hydrogen_charge_exchange_cross_isotope_curved`. Validated two ways: the six per-reaction diagnostic channels hermes-3 separately exposes when Isotope1≠Isotope2 (`S`/`F`/`E`/`K`/`F2`/`E2`) matched directly (rtol 1e-6), then the full assembled ddt(N/NV/P) for all four species matched to ~1e-11 abs. Two real findings along the way: (1) the reference BOUT.inp must enable BOTH reaction directions to match `rhs.py`'s automatic both-directions behavior — an initial one-direction-only reference produced an ~8e-5 abs discrepancy on every species; (2) this project's momentum convention is mass-weighted (`V = NV/(AA*N)`, confirmed at `rhs.py::_build_working_species`) — irrelevant for every prior AA=1.0-only parity test, but a real factor-of-`AA` bug trap for AA≠1 species like this synthetic deuterium pair. |
 | `ionisation.cxx` | ⏸️ | Investigated (2026-07-06): an *alternative*, older ionisation rate model (`UpdatedRadiatedPower`/H.Willett atomic rates) — redundant with the now-ported AMJUEL-based `amjuel_hyd_ionisation.cxx`. Deprioritize. |
 | `solkit_hydrogen_charge_exchange.cxx` | ⏸️ | Investigated (2026-07-06): an alternative (SOL-KiT-style) charge-exchange rate coefficient — redundant with the now-ported AMJUEL-based `hydrogen_charge_exchange.cxx`. Deprioritize. |
 | `adas_reaction.cxx`, `amjuel_helium.cxx` (+ `adas_carbon`/`adas_lithium`/`adas_neon`, not separately listed) | ❌ | ADAS/AMJUEL reaction-rate databases for **impurity** species (carbon, lithium, neon, helium) — not relevant to this project's pure-hydrogen (h/h+/e) scope; would only matter if impurity seeding/radiation is ever added. |
@@ -140,10 +140,14 @@ invocation as closely as this project's scope allows.
 ## Current priority order (per user direction, 2026-07-05; updated 2026-07-06)
 
 **"Drifts and potential" is now closed out**: vorticity's `ddt(Vort)`
-equation is done; `polarisation_drift.cxx`/`relax_potential.cxx`/
-`electromagnetic.cxx` investigated and explicitly deprioritized (⏸️) per
-user decision (2026-07-06) — none are exercised by any real FCI/stellarator
-example in hermes-3, only tokamak ones.
+equation is done; `polarisation_drift.cxx`/`electromagnetic.cxx`
+investigated and explicitly deprioritized (⏸️) per user decision
+(2026-07-06) — neither is exercised by any real FCI/stellarator example in
+hermes-3, only tokamak ones. `relax_potential.cxx` was initially
+deprioritized alongside them for the same reason, but was subsequently
+ported anyway (task #71-79, 2026-07-10/11) as an alternative `solve_phi`
+numerical method (not a deprioritization reversal on physics grounds — see
+the Drifts & potential table above, now ✅).
 
 **X-direction boundary conditions are now closed out** (found missing and
 ported same day, 2026-07-06): `physics/boundary_x.py`
@@ -215,7 +219,95 @@ variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
 
-- **2026-07-12 (latest, task #108/#109/#110/#112): cross-validated
+- **2026-07-13 (latest, task #113-#118): widest-physics-combo validation
+  found and fixed a real `collision_frequency` pipeline-ordering bug in
+  `physics/rhs.py`.** Task #113 built the widest physics combination this
+  project has run (task #112's `run_max_combo.py`: `combined_edge_physics_
+  curved`'s neutral_mixed/reactions/recycling/collisions/vorticity/sheath
+  combo, extended with `thermal_force`, `ion_viscosity`, `electron_
+  viscosity`, `sound_speed`, and per-species `thermal_conduction` on
+  `h+`/`e` -- never combined together before) and confirmed it ran clean
+  (finite, stable) across all 5 `solve_phi` methods. Task #115 then built
+  a real hermes-3 reference for this exact combo (`tests/validation_runs/
+  full_physics_max_combo_curved/hermes3_reference/`) to get an actual
+  accuracy number, not just a stability check -- this surfaced a genuine
+  fast component-ordering exception in real hermes-3 itself
+  (`thermal_force.cxx` finalizes `temperature` in its own `transform()`,
+  so `sheath_boundary_parallel`'s later `setBoundary()` on that field
+  fails unless `thermal_force`/`electron_viscosity`/`ion_viscosity` are
+  listed *after* `sheath_boundary_parallel` in `components =`, not before
+  as bsting_rf's own internal `rhs.py` pass ordering would naively
+  suggest -- fixed in two iterations, see the BOUT.inp's own comments).
+
+  **The comparison (task #117) found `e.*`, `h+.density`, `h.*`
+  (neutral_mixed, matching its already-known ~1e-13→1e-10 floor), and
+  `vorticity` all at machine precision -- but `h+.momentum` (2.670e-06
+  abs) and especially `h+.pressure` (3.761e-05 abs, `4.065%` relative)
+  were 5-6 orders of magnitude worse than `thermal_force`/`ion_viscosity`/
+  `thermal_conduction`'s own isolated-parity tolerances (~1e-11 to
+  1e-12 absolute each) -- a genuinely new discrepancy, flagged rather
+  than silently accepted.**
+
+  **Root-caused (task #118) by a chain of bsting_rf-vs-bsting_rf
+  ablation, not guessing:** (1) an ablation of `thermal_force`/`ion_
+  viscosity`/`electron_viscosity`/`sound_speed`/per-species `thermal_
+  conduction` (each flipped off against the all-on baseline's own
+  `rhs()`) found only `h+`'s own `thermal_conduction` produces a
+  same-order-of-magnitude change in `h+.pressure`; (2) spatially
+  locating the diff showed it spread almost uniformly across the *entire*
+  domain (27927/29133 masked points, every y-plane comparable) rather
+  than concentrated near the sheath boundary -- ruling out an initial
+  hypothesis that `evolve_pressure()` was missing a sheath-consistent
+  boundary override (a real, separate, pre-existing gap that turned out
+  to be a red herring here, since `evolve_pressure`'s conduction flux
+  already zeroes the boundary face via `bndry_flux=False` and the
+  comparison mask already excludes boundary-adjacent cells); (3)
+  comparing bsting_rf's own internal `kappa_par_h+` directly against real
+  hermes-3's own dumped `kappa_par_h+` diagnostic (`[h+] diagnose = true`)
+  found a **near-constant `~1.264x` ratio** (mean `1.264`, std `0.013`)
+  with `P`/`N`/`T` matching exactly -- pinning the discrepancy entirely
+  on `collision_frequency_h+` being `~21%` too small; (4) decomposing
+  `collision_frequency_h+` into its three channels
+  (`nu_ii` self, `nu_ei`-derived, `nu_in`-derived) at the single worst
+  grid point and comparing the *exact* deficit against `hydrogen_charge_
+  exchange_same_isotope`'s own `ion_rate` at that same point matched to
+  **10 significant figures** (`4.645542720909933e-05` vs `4.64554272e-05`).
+
+  **Root cause: `physics/rhs.py` computed `kappa_par`/`ion_viscosity`/
+  `electron_viscosity` from `collision_frequency` *before*
+  `_apply_charge_exchange` ran** -- and `hydrogen_charge_exchange.cxx`'s
+  own port (`_apply_charge_exchange`) *also* adds to both species'
+  `collision_frequency` (`add(ion1["collision_frequency"], ion_rate)`,
+  ported faithfully), so `collision_frequency_h+` was read mid-
+  accumulation, missing the charge-exchange contribution entirely. Real
+  hermes-3 doesn't have this failure mode: `EvolvePressure`'s `kappa_par`
+  is built in `ComponentScheduler`'s second ("finally") pass, which
+  always runs after *every* component's first ("transform") pass
+  regardless of listed component order (confirmed directly from
+  `component_scheduler.cxx`) -- it never sees a partially-accumulated
+  `collision_frequency`. bsting_rf's `rhs()` is a single fixed-order pass
+  (per this project's own RHS design choice, see the project plan), so it
+  has to get this ordering right explicitly instead. **Fix:** moved
+  `_apply_ion_viscosity`/`_apply_electron_viscosity`/`_apply_thermal_
+  conduction` to run *after* `_apply_ionisation`/`_apply_recombination`/
+  `_apply_charge_exchange` in `physics/rhs.py`'s pipeline (matching real
+  hermes-3's own validated component order too: `reactions` is listed
+  before `thermal_force, electron_viscosity, ion_viscosity` in every
+  combined-physics BOUT.inp this project has built). `thermal_force`
+  itself doesn't read `collision_frequency`, so its position is
+  unaffected.
+
+  **Result:** `h+.momentum`/`h+.pressure` both dropped to machine
+  precision (`1.45e-14`/`1.00e-17` abs at t0, `1.37e-14`/`1.03e-17` abs at
+  t1 -- from `2.67e-06`/`3.76e-05`), matching every other field in the
+  combo. The 8 directly-related isolated parity tests (`thermal_force`,
+  `viscosity`, `thermal_conduction`, `collisions` x2) and the *full*
+  `tests/parity/` suite (74 tests) all still pass -- zero regressions.
+  Full diagnostic trail, per-channel numbers, and the fix writeup:
+  `tests/validation_runs/full_physics_max_combo_curved/metadata.json`
+  (`ablation_diagnostic`, `fix_implemented` keys).
+
+- **2026-07-12 (task #108/#109/#110/#112): cross-validated
   warm-starting on two more grids, then consolidated the whole
   `solve_phi` method surface and resolved warm-starting's default.**
   Direct follow-up to task #104-#107 (below), per an explicit instruction

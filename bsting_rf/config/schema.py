@@ -80,10 +80,25 @@ class SpeciesConfig:
     # species (see tests/parity/test_neutral_mixed_curved_vs_hermes3.py,
     # which relies on physics/neutral_mixed.py's own 1e-8 default directly).
     neutral_mixed: bool = False
+    # neutral_mixed.cxx's neutral_conduction/neutral_viscosity (both real
+    # default *off*, added task #122, 2026-07-13) -- parallel+perpendicular
+    # heat conduction/viscosity for the neutral fluid, see physics/
+    # neutral_mixed.py's module docstring. Only meaningful when
+    # neutral_mixed=True.
+    neutral_mixed_conduction: bool = False
+    neutral_mixed_viscosity: bool = False
 
     anomalous_D: float | None = None
     anomalous_chi: float | None = None
     anomalous_nu: float | None = None
+    # hermes-3's per-species component *choice* between anomalous_
+    # diffusion_3d.cxx (default here, the real non-orthogonal FCI operator
+    # every real example uses) and the older anomalous_diffusion.cxx (2D
+    # z-averaged, tokamak-style -- physics/anomalous_diffusion.py). Same
+    # anomalous_D/chi/nu numbers above are interpreted differently by each
+    # (full 3D vs DC()-z-averaged before differencing) -- see physics/
+    # rhs.py::_apply_anomalous_diffusion.
+    anomalous_diffusion_z_averaged: bool = False
 
     # evolve_pressure.cxx's parallel heat conduction -- see
     # physics/rhs.py::_apply_thermal_conduction. kappa_coefficient=None uses
@@ -155,6 +170,15 @@ class RunConfig:
     include_ionisation: bool = False
     include_recombination: bool = False
     include_charge_exchange: bool = False
+    # hydrogen_charge_exchange.cxx, cross-isotope case (e.g. h + d+ -> h+
+    # + d) -- see physics/hydrogen_charge_exchange.py::
+    # hydrogen_charge_exchange_cross_isotope and physics/rhs.py::
+    # _apply_charge_exchange_cross_isotope. Applied to every ordered pair
+    # of distinct-AA (neutral, ion) SpeciesConfig groups (this project's
+    # isotope proxy) -- a no-op unless the config has species spanning
+    # more than one AA. Independent of include_charge_exchange (the
+    # same-isotope case above); both can be on together.
+    include_charge_exchange_cross_isotope: bool = False
     # recycling_fci.cxx, target-recycling branch only -- see
     # physics/recycling.py and physics/rhs.py::_apply_target_recycling.
     # Needs include_sheath_boundary_parallel=True (reads its ion boundary
