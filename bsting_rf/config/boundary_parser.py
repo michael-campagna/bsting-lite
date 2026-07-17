@@ -4,9 +4,10 @@
 
 Scope (confirmed from source + every real FCI/stellarator example's own
 BOUT.inp, matching ``physics/boundary_x.py``'s own already-established
-scope exactly): only ``dirichlet``/``dirichlet_o2`` (``BoundaryDirichlet``)
-and ``neumann``/``neumann_o2``/``neumann_O2`` (``BoundaryNeumann``). Other
-BOUT-dev boundary operators (``robin``, ``constgradient``, ``zerolaplace``,
+scope exactly): ``dirichlet``/``dirichlet_o2`` (``BoundaryDirichlet``),
+``neumann``/``neumann_o2``/``neumann_O2`` (``BoundaryNeumann``), and
+``free_o2`` (``BoundaryFree_O2``, task #151, 2026-07-16). Other BOUT-dev
+boundary operators (``robin``, ``constgradient``, ``zerolaplace``,
 ``free_o3``, ...) raise a clear error rather than silently mis-parsing.
 
 The optional ``(value)`` argument is evaluated via ``config/
@@ -45,6 +46,7 @@ _KIND_MAP = {
     "neumann_o2": "neumann",
     "neumann_O2": "neumann",
     "neumann_o1": "neumann",
+    "free_o2": "free_o2",
 }
 
 _PATTERN = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\((.*)\))?\s*$")
@@ -63,7 +65,7 @@ def parse_boundary_condition(text: str, resolve: ResolveFn | None = None) -> XBo
     if op_name not in _KIND_MAP:
         raise BoundaryParseError(
             f"Boundary operator '{op_name}' is not supported -- only dirichlet/dirichlet_o2/"
-            "neumann/neumann_o2/neumann_O2 (see config/boundary_parser.py's module docstring)"
+            "neumann/neumann_o2/neumann_O2/free_o2 (see config/boundary_parser.py's module docstring)"
         )
     kind = _KIND_MAP[op_name]
 

@@ -19,11 +19,12 @@ command-line override convention (anything else is warned about and
 ignored rather than silently mis-applied, since this project's loader
 does not support the general case).
 
-Output goes to ``<run_directory>/data/BOUT.dmp.0.nc`` (+ copied
-``BOUT.inp``/``BOUT.settings``), openable exactly like a real BSTING/
+Output goes to ``<run_directory>/BOUT.dmp.0.nc`` (+ copied
+``BOUT.inp``/``BOUT.settings``, side by side with the ``BOUT.inp`` already
+read from that same directory), openable exactly like a real BSTING/
 hermes-3 run::
 
-    xhermes.open("<run_directory>/data")
+    xhermes.open("<run_directory>")
 
 This intentionally reuses ``diffrax``'s batch ``SaveAt`` (the same
 pattern every validation run in this project already uses), not
@@ -55,7 +56,7 @@ from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
 from bsting_rf.physics.rhs import build_rhs
 from bsting_rf.physics.state import seed_chebyshev_warm_start
 
-_RECOGNIZED_OVERRIDES = {"nout", "timestep"}
+_RECOGNIZED_OVERRIDES = {"nout", "timestep", "mesh:file"}
 
 
 class CliError(Exception):
@@ -113,9 +114,11 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
 
     parsed = load_bout_inp(bout_inp_path)
     mesh_section = parsed.get("mesh", {})
-    if "file" not in mesh_section:
+    if "mesh:file" not in overrides and "file" not in mesh_section:
         raise CliError(f"{bout_inp_path}: [mesh] has no 'file' key -- can't find the grid")
-    grid_file = Path(str(mesh_section["file"]))
+    grid_file = Path(str(overrides.get("mesh:file", mesh_section.get("file"))))
+    if not grid_file.is_absolute():
+        grid_file = data_dir / grid_file
 
     nout = int(overrides.get("nout", parsed.get("nout", 1)))
     timestep = float(overrides.get("timestep", parsed.get("timestep", 1.0)))
@@ -135,7 +138,7 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
     grid_dagp_fv = load_dagp_fv_fields(grid_file)
     dagp_fv_factors = resolve_dagp_fv_factors(geometry, run_config.normalization, grid_dagp_fv=grid_dagp_fv)
 
-    state0 = load_initial_state(bout_inp_path, raw_grid, run_config)
+    state0 = load_initial_state(bout_inp_path, raw_grid, run_config, geometry)
     if (
         run_config.include_vorticity
         and run_config.vorticity_laplacian_method == "chebyshev"

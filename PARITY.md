@@ -27,9 +27,9 @@ Status legend:
 
 | hermes-3 component | Status | Notes |
 |---|---|---|
-| `evolve_density.cxx` | ✅ | `physics/evolve_density.py` |
-| `evolve_momentum.cxx` | ✅ | `physics/evolve_momentum.py` |
-| `evolve_pressure.cxx` | ✅ | `physics/evolve_pressure.py`; `thermal_conduction` now self-consistently wired to `collision_frequency` (task #37, 2026-07-08) via `physics/rhs.py::_apply_thermal_conduction` — see Collisions & viscosity row |
+| `evolve_density.cxx` | 🟡 | `physics/evolve_density.py`. `[N{name}] source=` (prescribed particle source, evolve_density.cxx:126-132) wired task #137 (2026-07-16) — `config/loader.py::_build_species_config` reads it, normalizes by `Nnorm*Omega_ci`, stores on `SpeciesConfig.density_source`; `physics/rhs.py::_build_working_species` seeds `working[name]["density_source"]` from it instead of a bare `0.0` (every other physics term's own contribution still adds on top). Previously silently dropped (`UnusedOptionWarning`, not a documented simplification) — real bug, not a design choice, found while diagnosing why a real Helios G1600 run's density/pressure sources had no effect. `low_n_diffuse_perp` (evolve_density.cxx:50,319 — cross-field diffusion at low density) remains genuinely unported, still silently ignored by the loader; a real, if usually minor at typical densities, gap. |
+| `evolve_momentum.cxx` | 🟡 | `physics/evolve_momentum.py`. No `source=` option in the real C++ (confirmed from source) so nothing to wire there. `low_n_diffuse_perp` (evolve_momentum.cxx:35,219,274) unported, same as the density/pressure rows. |
+| `evolve_pressure.cxx` | 🟡 | `physics/evolve_pressure.py`; `thermal_conduction` now self-consistently wired to `collision_frequency` (task #37, 2026-07-08) via `physics/rhs.py::_apply_thermal_conduction` — see Collisions & viscosity row. `[P{name}] source=` (prescribed pressure source, evolve_pressure.cxx:135-142) wired task #137 (2026-07-16), same mechanism as the density row above, normalized by `QE*Nnorm*Tnorm*Omega_ci` (real C++'s own `source_normalisation`). `low_n_diffuse_perp` (evolve_pressure.cxx:32,381) unported, same as the density row. |
 | `sound_speed.cxx` | ✅ | `physics/sound_speed.py` |
 | `quasineutral.cxx` | ✅ | `physics/quasineutral.py` |
 | `zero_current.cxx` | ✅ | `physics/zero_current.py` |
@@ -90,7 +90,7 @@ Status legend:
 | `electron_force_balance.cxx` | ✅ | `physics/electron_force_balance.py` |
 | `sheath_boundary.cxx`, `sheath_boundary_insulating.cxx`, `sheath_boundary_simple.cxx`, `sheath_closure.cxx` | ⏸️ | Non-FCI / alternate sheath models |
 | `noflow_boundary.cxx` | ⏸️ | Alternate boundary condition |
-| X-direction (radial/plasma-edge) boundary conditions — `dirichlet`/`dirichlet_o2`, `neumann`/`neumann_o2`, `bndry_core`/`bndry_all` on `Nh+`/`Ph+`/`NVh+` etc. | ✅ | **Found missing 2026-07-06** testing on a real curved grid, **ported same day**: `physics/boundary_x.py`, wired into `physics/rhs.py` via `SpeciesConfig.{density,momentum,pressure}_bc` (applied once per `rhs()` call, before any component reads N/NV/P — matching where BOUT++'s own Solver applies these, before the physics model runs). Scope: only `dirichlet`/`dirichlet_o2` (literal synonyms for `BoundaryDirichlet` in hermes-3's own `boundary_factory.cxx`) and `neumann`/`neumann_o2`/`neumann_O2` (synonyms for `BoundaryNeumann`) — confirmed by grepping every real `examples/{fci,stellarator}/*/BOUT.inp` that no real FCI/stellarator config ever uses anything else. Only `mxg=2` implemented. Validated directly against hermes-3's own guard-cell values (`tests/validation_runs/x_boundary_conditions_curved`, ~2e-16) and end-to-end through `build_rhs` (~1e-6–1e-9) on the real curved `fci-example-1` grid, using dirichlet_o2(1.0)-core / neumann-all — the actual `transport-emc3` boundary condition choice, not a workaround. |
+| X-direction (radial/plasma-edge) boundary conditions — `dirichlet`/`dirichlet_o2`, `neumann`/`neumann_o2`, `bndry_core`/`bndry_all` on `Nh+`/`Ph+`/`NVh+` etc. | ✅ | **Found missing 2026-07-06** testing on a real curved grid, **ported same day**: `physics/boundary_x.py`, wired into `physics/rhs.py` via `SpeciesConfig.{density,momentum,pressure}_bc` (applied once per `rhs()` call, before any component reads N/NV/P — matching where BOUT++'s own Solver applies these, before the physics model runs). Scope: only `dirichlet`/`dirichlet_o2` (literal synonyms for `BoundaryDirichlet` in hermes-3's own `boundary_factory.cxx`) and `neumann`/`neumann_o2`/`neumann_O2` (synonyms for `BoundaryNeumann`) — confirmed by grepping every real `examples/{fci,stellarator}/*/BOUT.inp` that no real FCI/stellarator config ever uses anything else. Only `mxg=2` implemented. Validated directly against hermes-3's own guard-cell values (`tests/validation_runs/x_boundary_conditions_curved`, ~2e-16) and end-to-end through `build_rhs` (~1e-6–1e-9) on the real curved `fci-example-1` grid, using dirichlet_o2(1.0)-core / neumann-all — the actual `transport-emc3` boundary condition choice, not a workaround. **Two more gaps found and closed task #142-#143 (2026-07-16)**, both from a user's own plot comparison against real BSTING: (1) `config/loader.py::load_initial_state` never applied this boundary condition to the freshly-evaluated `function=` initial condition — its guard cells were a raw analytic continuation instead, now fixed (`apply_x_boundary` applied at init, matching real hermes-3's own `init()`). (2) bsting_rf's diffrax-integrated state (unlike real BOUT++, which excludes guard cells from the solver's state vector entirely and recomputes them fresh from the interior via `applyBoundary()` on every unpack) let guard cells drift under whatever raw `ddt` the transport formulas happened to produce there — fixed via `physics/boundary_x.py::apply_x_boundary_to_ddt`, which differentiates the (linear, time-invariant-value) boundary formulas w.r.t. time and overrides the guard-cell rows of each species' `ddt` with the result, keeping the integrated state exactly boundary-condition-consistent for all `t`, not merely at `t=0`. See change log entry for the full verification (two independent real hermes-3 references, an exact invariant-preservation check, and why this doesn't touch interior physics at all). |
 
 ## Atomic/molecular physics
 
@@ -224,6 +224,484 @@ Alternative boundary conditions and alternative anomalous-diffusion
 variants remain explicitly deprioritized (⏸️) until a specific need arises.
 
 ## Change log
+
+- **2026-07-16 (latest, task #145-#149): began running hermes-3's own
+  `tests/integrated/*-fci` test suite through bsting_rf, not just its
+  example configs.** User's explicit framing: "the important thing is the
+  tests. bsting_rf should be able to 'pass' all of BSTING's tests." New
+  `tests/hermes3_examples/` archive: 4 example configs + 17 of hermes-3's
+  own `tests/integrated/*-fci` MMS tests copied verbatim. First one made to
+  actually pass end-to-end: **`1D-density-fci`, convergence order 1.985
+  against the real test's own 1.8 threshold** (`tests/hermes3_examples/
+  integrated_mms/1D-density-fci/run_mms_convergence.py`, reusable harness
+  at `_mms_harness.py`). Along the way, found and fixed four independent
+  real bugs, none previously exercised by any prior validation run:
+  1. **`cli/run.py`**: `[mesh] file=` was resolved relative to the
+     process's CWD, not the `-d <run_directory>` argument — broke any
+     invocation not already `cd`'d into the run directory (every GPU
+     `sbatch` job happened to `cd` first, masking this). Also added
+     `mesh:file=` as a recognized CLI override (needed for the MMS
+     harness's own multi-resolution loop, mirroring real hermes-3's own
+     `runtest` convention of overriding `mesh:file=` on the command line).
+  2. **`config/expressions.py`'s number lexer**: a real bug in the number
+     tokenizer, not a missing feature — `2.2847e-5`-style *signed*-exponent
+     literals inside an expression silently truncated to `"2.2847e"` and
+     crashed (`ValueError`), because a stray `continue` skipped appending
+     the sign character BOUT-dev's own `expressionparser.cxx:641-654` falls
+     through and appends unconditionally. Only manifests for a *signed*
+     exponent — unsigned ones (`Nnorm = 5e18`, used throughout this
+     project already) take a different path through the same loop and were
+     never affected, which is why this went uncaught until an MMS test's
+     `source=2.2847e-5*cos(y)` was the first real expression in this
+     project to use one. Fixed by removing the `continue`.
+  3. **`config/loader.py`/`config/schema.py`: real MMS mechanics for
+     `[solver] mms`/`mms_initialise`, per-field `solution=`/`disable_ddt=`,
+     and `[NV{name}] isMMS=`.** Researched BOUT-dev's `Solver` class in
+     full (`solver.cxx`): `mms_initialise` replaces the normal
+     `function=`-driven initial condition with `solution=` evaluated once
+     at t=0 (`Solver::add`, not layered on top); `disable_ddt=true` simply
+     zeros that field's own component-computed `ddt` right before
+     `finally()` returns (`evolve_{density,pressure,momentum}.cxx`, all
+     three identical) — the field stays a real, fully-integrated part of
+     the state, just driven by nothing but `source=` afterward.
+     `evolve_momentum.cxx`'s `[NV{name}] isMMS=true` is a genuinely
+     different mechanism from the density/pressure `mms=` flag below: it
+     swaps the momentum advection discretization from the flux-limited/
+     dissipative `FV::Div_par_fvv` to the plain analytic single-argument
+     `Div_par(NV·V)` (already available as `operators/parallel.py::
+     div_par_single`, previously only used by `evolve_pressure.py`'s
+     `p_div_v` term) — the limiter/dissipation terms aren't smooth enough
+     for clean MMS convergence order on a genuinely nonlinear (v²) flux.
+     Wired into `physics/evolve_momentum.py` and `physics/rhs.py::
+     _apply_disable_ddt_to_entry` (new helper, called alongside the
+     existing `_apply_x_boundary_to_entry`).
+  4. **The real bug that actually broke the first attempt (`config/
+     loader.py`'s `_SOURCE_NORM` division applied unconditionally to every
+     `source=`, including MMS ones)**: real hermes-3's `evolve_density.cxx`/
+     `evolve_pressure.cxx` divide `source=` by `Nnorm*Omega_ci`/
+     `QE*Nnorm*Tnorm*Omega_ci` (physical → normalized units) as part of
+     their own `final_source` construction — but `Solver::
+     add_mms_sources` (`solver.cxx:1562-1579`) adds the *same* `source=`
+     string a second time, completely RAW, no normalization at all. Real
+     hermes-3's species-level `mms=true` flag (`[h+] mms=true`) exists to
+     zero the component's own normalized copy so *only* the solver's raw
+     addition survives. First pass at this port wrongly reasoned that
+     bsting_rf's single-add architecture (source seeded once into
+     `density_source`/`pressure_source`, nothing re-adds it) made this
+     flag a structural no-op safe to ignore — **wrong**: the
+     raw-vs-normalized distinction is physically real regardless of
+     add-count. Dividing `1D-density-fci`'s real
+     `source=2.2847e-5*cos(y)` by `Nnorm*Omega_ci≈9.6e25` silently produced
+     a ~1e-31 phantom source (confirmed numerically), which manifested as
+     a totally flat, non-decreasing convergence order (essentially -0.03)
+     on the very first harness run — density just drifted linearly under
+     the (effectively absent) source with no restoring advection response,
+     until this was root-caused by comparing the RHS's advection term
+     against its source term directly at t=0 and finding the "source"
+     already ~1e-31 before any integration even started. Fixed: an MMS
+     species' (`section.get("mms", False)`) `source=` is now stored raw,
+     unnormalized.
+  5. **`[NV{name}] source=` was never read at all (task #150)**, found
+     immediately after fix 4 while extending the harness to
+     `1D-momentum-fci`: `SpeciesConfig` had no `momentum_source` field, and
+     `config/loader.py`'s per-field `source=` loop only fires for
+     `prefix in _SOURCE_NORM` — deliberately `{"N", "P"}` only, since real
+     `evolve_momentum.cxx` has no `source=` concept in normal physics mode
+     at all. But under MMS, `[NVh+] source=` *is* meaningful (applied by
+     the same raw `Solver::add_mms_sources` mechanism as N/P, fix 4), and
+     the loader silently dropped it — manifesting as a flat, non-converging
+     l2 error (~0.34 at every resolution, order -0.05) on the very first
+     `1D-momentum-fci` harness run, i.e. the *identical failure signature*
+     as fix 4's bug, but a different root cause (missing wiring, not wrong
+     normalization). Fixed: new `SpeciesConfig.momentum_source`, read raw
+     (no normalization exists for NV to undo) whenever the species has
+     `mms=true`, seeded into `working[name]["momentum_source"]` in
+     `physics/rhs.py::_build_working_species` (previously hardcoded `0.0`).
+  - **Confirmed passing (all four, against the real test's own 1.8-order
+    threshold)**: `1D-density-fci` (1.985), `1D-pressure-fci` (2.002),
+    `1D-momentum-fci` (2.014, exercising the `isMMS` discretization swap
+    end-to-end for the first time), `1D-conduction-fci` (1.991, single
+    electron species + `collisions`(`electron_electron` self-term only,
+    no ions needed) + `thermal_conduction=true` — confirms
+    `physics/collisions.py::electron_electron_collision_frequency` and the
+    thermal-conduction wiring both work standalone with no ion species
+    present, not just as previously validated in multi-species configs).
+  - **Operational lesson (not a bug)**: `1D-conduction-fci`'s `ny=128` case
+    alone takes ~7.5 minutes (long nonlinear symbolic conductivity
+    `source=` expression → much more expensive JIT compile than the
+    density/pressure/momentum tests' short trig expressions) — a bundled
+    4-resolution harness run under a 900s wrapper timeout gets silently
+    cut off mid-`ny=128` with no traceback (killed cleanly enough that
+    "exit code 0" was reported, worth remembering: a clean-looking exit
+    code is not proof of completion, check the actual last printed line).
+    Confirmed by rerunning `ny=128` in isolation with `/usr/bin/time -v`
+    (completed successfully, 449s) and computing the convergence order by
+    hand from the 4 individually-collected l2 values. Longer timeouts
+    (1800s+) needed for any test with `collisions`/`thermal_conduction`'s
+    longer manufactured-source expressions.
+  - User's explicit `/goal` (2026-07-16): "Port and successfully validate
+    the remaining tests on bsting_rf." Continued through the rest of the 17
+    `integrated_mms/*-fci` tests. **Final count this session: 8 passing**
+    (`1D-density-fci` 1.985, `1D-pressure-fci` 2.002, `1D-momentum-fci`
+    2.014, `1D-conduction-fci` 1.991, `1D-fluid-fci` 1.988/1.967/2.121,
+    `1D-electron-viscosity-fci` 2.016, `1D-ion-viscosity-fci`
+    2.009/1.991/2.012, `2D-vorticity-inversion-fci` — see below), plus
+    2 more real bugs/gaps found and fixed:
+    6. **`[NV*] source=` was never read at all (task #150)**, found
+       extending to `1D-momentum-fci`: `SpeciesConfig` had no
+       `momentum_source` field, and `config/loader.py`'s per-field
+       `source=` loop only fires for `prefix in _SOURCE_NORM` (deliberately
+       `{"N","P"}` only, since real `evolve_momentum.cxx` has no `source=`
+       concept in normal physics). Under MMS, `[NVh+] source=` IS
+       meaningful (same raw `add_mms_sources` mechanism as N/P) and was
+       silently dropped — same flat-non-converging-error failure signature
+       as fix 4 above, different root cause. Fixed: new
+       `SpeciesConfig.momentum_source`, read raw whenever the species has
+       `mms=true`, seeded in `_build_working_species` (previously hardcoded
+       `0.0`).
+    7. **`free_o2` boundary condition unsupported** (`config/
+       boundary_parser.py`/`physics/boundary_x.py`), found porting
+       `2D-vorticity-inversion-fci`: BOUT-dev's `BoundaryFree_O2` — pure
+       2nd-order extrapolation from the interior, no boundary value at all
+       (`f[guard] = 2*f[interior_1] - f[interior_2]`, applied sequentially
+       outward). Ported and validated against the real formula
+       (`boundary_standard.cxx`'s `CELL_CENTRE` branch) — previously this
+       project only had `dirichlet`/`neumann` (every real FCI/stellarator
+       *example* only uses those; this MMS *test* is the first thing in
+       the project to need `free_o2`).
+  - **`2D-vorticity-inversion-fci` is structurally different from every
+    other test here**: real `runtest` override is `nout=1
+    timestep=1e-12` — effectively a pure STATIC Laplacian-invert accuracy
+    check, no real time integration. Compares `phi` (solved once from the
+    prescribed initial `Vort`/pressures) against `NVh+`'s own `function=`
+    value directly — the real test's own trick: `[Vort] function=` was
+    constructed offline so the exact phi solution equals `[NVh+]
+    function=`, used as a convenient known-answer placeholder instead of a
+    separate `solution=` field. Bespoke one-off script (not the shared
+    `_mms_harness.py` convergence path), calling `physics/rhs.py::
+    compute_phi_trajectory` directly on a length-1 "trajectory" wrapping
+    the initial state. **PASSED: nx=36,68,132 gave l2 5.496e-2/1.369e-2/
+    3.426e-3, order = 2.088** (threshold 1.8) — clean 2nd-order convergence
+    confirmed with all three of the real test's own resolutions, not just
+    the rough 2-point estimate. **Known caveat, doesn't appear to matter in
+    practice**: `[Vort] bndry_all='free_o2'` is currently silently ignored
+    (`config/loader.py::load_initial_state` has no x-BC application path
+    for `[Vort]` at all — see the "Boundary conditions" table row's own
+    note that `Vort` has no per-field BC concept in this codebase), so
+    `Vort`'s own guard cells are the raw analytic `function=` continuation,
+    not free_o2-extrapolated — a real, still-open gap, but the clean
+    order-2 convergence through nx=132 shows it isn't dominating this
+    test's own error budget (interior points far outnumber boundary-
+    adjacent ones in the L2 norm as resolution increases).
+  - **Genuinely blocked on new physics, not just wiring** (characterized in
+    detail, not yet ported):
+    - **`1D-sheathtest-fci`/`1D-sheathtest-recycling-fci`**: not MMS tests
+      at all — check steady-state values against hardcoded literals (e.g.
+      `Ni[0] == 8.05756855 ± 1e-3`). Both need `adapt_source=` (a
+      PID-controller-style runtime source-magnitude feedback mechanism,
+      confirmed absent from this port — `density_source`/`pressure_source`
+      are static loader-evaluated fields, no feedback state at all). Grid
+      file (`MMS_straight_slab_8_128_4_True.fci.grid.nc`) IS available
+      (`/home/mc9352/hermes-3/grids/mms_slab_fci_y_BC/`, initially thought
+      missing — was just in a different directory than the copied
+      `runtest`'s relative path suggested at a glance).
+    - **`1D-neutral-fci`, `2D-neutral-perpdiffusion-fci`,
+      `2D-neutral-perpdiffusion-conduction-fci`,
+      `2D-neutral-perpdiffusion-precon-fci`**: need `neutral_mixed.cxx`'s
+      own `isMMS` (species-level, `[h] isMMS=true`) — a substantially more
+      invasive mechanism than `evolve_momentum`'s `[NV*] isMMS` swap
+      (already ported): skips ALL default boundary-condition setting
+      (BCs supplied explicitly instead, e.g. `bndry_par_all =
+      parallel_dirichlet_o2(`Nh:solution`)`), zeroes the Lax-flux numerical
+      dissipation term, swaps flux-limited advection for plain analytic
+      `Div_par(...)` products, and skips the physical density/energy
+      source terms — 11+ call sites in the real `neutral_mixed.cxx`, not a
+      single formula swap. Not started.
+    - **`2D-circular-anomalous-fci`, `2D-density-anomalous-fci`,
+      `2D-fluid-anomalous-fci`**: all set `use_finite_difference = true`
+      on `anomalous_diffusion_3d` — an alternate discretization
+      `physics/anomalous_diffusion_3d.py`'s own module docstring explicitly
+      documents as NOT ported (only the finite-volume/`dagp_fv` variant
+      is). A real, previously-known, explicitly-scoped-out gap, not a new
+      discovery — but blocking for these 3 tests specifically. Grid files
+      ARE available (`mms_slab_fci_xz`/`mms_circle_fci_xz`, same
+      "actually present, just in `hermes-3/grids/` not
+      `hermes-3/tests/integrated/grids/`" situation as the sheathtest
+      grid) — `2D-circular-anomalous-fci` additionally uses a nonstandard
+      `.fci.grid.nc.coordinates`-suffixed grid file naming convention not
+      yet investigated.
+  - **Harness generalized for the 2D tests' different resolution axis**
+    (`_mms_harness.py::field_error`'s new `axis` parameter): the 1D tests
+    scan `ny` (mask: x trimmed by `mxg`, y trimmed by 2 extra points each
+    end — matches the real runtest's own `E[:,2:-2,2:-2,0]`); the 2D tests
+    scan `nx` with a fixed small `ny` (mask: x trimmed by exactly `mxg`,
+    single y-index, full z — matches `E[0,2:-2,0,:]`). Same log-log order
+    formula either way.
+  - **Operational note**: `run_in_background` pipelines that filter output
+    through `grep -v "Traceback\|File ..."` can silently hide a real Python
+    crash's traceback along with the intended noise — confirmed this
+    happened once this session (the first `1D-conduction-fci` bundled run
+    genuinely looked like a clean `exit code 0` completion with only 3/4
+    resolutions printed; the real cause was a `timeout` wrapper cutting off
+    mid-`ny=128`, invisible until rerun with unfiltered output). Prefer
+    redirecting to a file and `tail`ing it unfiltered when a run's
+    completion status matters, not just its content.
+
+- **2026-07-16 (task #142-#144): X boundary conditions were never
+  actually applied to bsting_rf's own integrated state — only used
+  transiently inside `rhs()` to compute physics correctly. Found from a
+  user's own plot comparison** ("BSTING seems to have Neumann boundary
+  conditions in x... bsting_rf output is just a line").
+  1. **Root cause, part 1 (`config/loader.py::load_initial_state`)**:
+     `FieldFactory`-style evaluation of a `function=` expression covers
+     the *whole* grid including guard cells, just continuing the analytic
+     expression there (e.g. a straight line for a linear `function=`) —
+     but real hermes-3 immediately applies the field's own declared
+     boundary condition on top of that at `init()`, before the model ever
+     sees it. `load_initial_state` never did this at all, so guard cells
+     in bsting_rf's own initial condition were a raw straight-line
+     continuation, not the real BSTING boundary-condition value.
+  2. **Root cause, part 2 (`physics/rhs.py::_finally_pass`)**: even where
+     `apply_x_boundary` *was* already being called (transiently, once per
+     `rhs()`, purely to give interior points correct neighbor values for
+     their own stencils — this part was already correct and unaffected),
+     that corrected value was never fed back into what diffrax actually
+     integrates and saves. Real BOUT++ doesn't have this problem at all:
+     its `Solver` excludes guard cells from its own state vector entirely
+     and recomputes them fresh from the current interior via
+     `applyBoundary()` on every single unpack. bsting_rf's design instead
+     makes the whole `(nx,ny,nz)` array — guard cells included — part of
+     the integrated ODE state, so without a fix, a guard cell's *saved*
+     value just drifts under whatever raw `ddt` the transport operators
+     happen to produce there (not the boundary value, not physically
+     meaningful either).
+  3. **Confirmed this was the actual mechanism, not guessed** — an
+     existing test (`test_bout_inp_loader_end_to_end.py`) had previously
+     excluded guard cells from its own comparison with a comment
+     attributing the mismatch to "hermes-3 uses a reflected-about-the-
+     boundary convention" for coordinate evaluation. Checking two
+     independent real hermes-3 dumps directly settled it: applying
+     `apply_x_boundary` (with each species' *declared* boundary condition,
+     not a coordinate-reflection trick) to the raw evaluated
+     `function=` reproduces real hermes-3's own dumped guard-cell values
+     to machine precision (`2.2e-16`–`4.4e-16`) on **both** a mixed
+     dirichlet_o2(1.0)-core/neumann-all case (a real Helios G1600 run,
+     `bsting_runs/helios_lowres_beuler_short`) and a pure-neumann-all case
+     (`thermal_conduction_curved`, this project's own archived reference)
+     — full array, guard cells included, not just the interior. The
+     earlier "reflected coordinate" theory was an incomplete diagnosis of
+     the same underlying gap, not a separate, real effect.
+  4. **Fix**: (a) `load_initial_state` now applies `apply_x_boundary` (using
+     each species' `density_bc`/`momentum_bc`/`pressure_bc`) to the freshly
+     evaluated field, right after evaluating `function=` — matching real
+     hermes-3's own `init()`-time behavior. Required threading a new
+     `geometry` parameter through (for `dx`, needed by the Neumann
+     formula) — updated its one real caller (`cli/run.py::run`) and the
+     two test files that call it directly. (b) New `physics/boundary_x.py::
+     apply_x_boundary_to_ddt`: differentiates `apply_x_boundary`'s own
+     guard-cell formulas with respect to time — every one is a *linear,
+     time-invariant-value* function of the interior (the boundary value is
+     a BOUT.inp constant, `dx` is static geometry), so e.g. dirichlet's
+     `f[mxg-1] = 2*val - f[mxg]` differentiates to `ddt[mxg-1] =
+     -ddt[mxg]`; this is exactly `apply_x_boundary` itself called on the
+     `ddt` array with the boundary value forced to zero. `physics/rhs.py::
+     _finally_pass` now overrides each species' `density`/`momentum`/
+     `pressure` `ddt` guard-cell rows with this, for any field with a
+     declared boundary condition (`None` leaves existing behavior
+     unchanged, and a non-evolved field is already all-zero everywhere,
+     trivially compatible). Given a state that starts boundary-condition-
+     consistent (fix (a) above) and a `ddt` that satisfies the
+     differentiated constraint everywhere, integrating it keeps the state
+     exactly consistent for all `t` — the standard index-reduction
+     technique for a linear algebraic constraint on part of an ODE state,
+     confirmed empirically to hold *exactly* (not approximately): took one
+     tiny explicit-Euler step from a real curved-grid initial condition
+     and found `|state_after_step − apply_x_boundary(state_after_step)| =
+     0.0` for every evolved field with a declared boundary condition.
+  5. **Why this can't have touched any interior physics result, in any
+     existing validated test, anywhere in this project**: `_apply_x_
+     boundary_conditions` (the *already-existing*, already-correct
+     transient application inside `rhs()`) unconditionally *overwrites*
+     guard cells fresh from the current interior *before* any component
+     ever reads them — meaning no interior stencil, in any component, ever
+     reads the "official" integrated state's own guard-cell entries
+     directly. This fix only changes what value ends up in those
+     never-otherwise-read guard-cell slots of the *saved* trajectory —
+     every existing parity test's own comparison mask already excludes
+     guard cells from its interior-focused checks (the established,
+     consistent convention across this whole project), so nothing about
+     this change could have altered any already-passing assertion's
+     result.
+  6. Updated `test_bout_inp_loader_end_to_end{,_full_physics}.py` to widen
+     their own guard-cell-excluding comparisons back to the full array now
+     that it's proven to match — both still pass, at the same machine-
+     precision tolerances as before.
+
+- **2026-07-16 (task #140-#141): fixed a double-nested output
+  directory and a genuinely wrong dumped electron density/momentum,
+  both found by the user directly inspecting the task #139 GPU run's own
+  output.**
+  1. **Double-nested `data/data/BOUT.dmp.0.nc` (minor, IO-only)**:
+     `io/output.py::write_bout_dump(out_dir, ...)` always created and wrote
+     into its own `out_dir / "data"` subfolder. `cli/run.py::run()` already
+     reads `BOUT.inp` directly from the `data_dir` the user passed via `-d`
+     (matching real BOUT++'s own `-d` semantics, where BOUT.inp and
+     BOUT.dmp.*.nc live side by side in the same directory — confirmed
+     directly against a real run's own layout), then handed that *same*
+     `data_dir` to `write_bout_dump` as `out_dir`, producing the observed
+     spurious nesting. Fixed: `write_bout_dump` now writes directly into
+     `out_dir` — no more nested nesting. Updated the two other places that
+     depended on the old nesting: `tests/parity/test_output_writer_
+     xhermes_roundtrip.py` and `tests/parity/test_cli_run.py`'s own
+     `xhermes.open(str(out_dir / "data"))` calls -> `xhermes.open(str(out_dir))`.
+  2. **`Ne`/`NVe` (any quasineutral/zero_current/fixed_fraction species'
+     non-evolved field) dumped as frozen-at-initial-condition — in this
+     case identically zero at every single saved timestep, not the real,
+     evolving physics (major, correctness not just IO).** Root cause: a
+     non-evolved field never gets a `ddt`, so `physics/rhs.py::
+     _build_working_species`'s "State always carries real (if unevolved,
+     just pinned/placeholder)" density/momentum for these species is never
+     written back — the derived value only ever exists transiently inside
+     `_resolve_closures`'s `working` dict during a single `rhs()` call, then
+     discarded. `io/output.py::_species_fields` wrote straight from the raw
+     `trajectory["species"][name]["density"/"momentum"]` arrays, which are
+     therefore frozen at whatever `load_initial_state` gave them (task #138's
+     fix made that default 0 for a missing section, which is exactly what a
+     quasineutral/zero_current electron has — surfacing this bug much more
+     visibly than before, though the underlying bug — the dump never
+     reflecting the true derived value — already existed). Real hermes-3
+     doesn't have this problem: its `state` is rebuilt and the closure
+     re-derived every `rhs()` call, so its own dump always reflects the
+     current derived value. This is the *same* situation `phi` is already
+     in (also never part of the integrated `State`, see `physics/state.py`'s
+     module docstring) — and this project already had the right fix pattern
+     for that case (`physics/rhs.py::compute_phi_trajectory`, recomputes phi
+     at every saved snapshot instead of trusting a nonexistent saved value).
+     Fixed by applying the same pattern to species closures: new
+     `physics/rhs.py::compute_closure_species_trajectory` mirrors
+     `_resolve_closures`'s exact formulas (`quasineutral_density`/
+     `zero_current_velocity`/`fixed_fraction_density`), vmapped over the
+     saved-snapshot axis; `io/output.py::_species_fields` now calls it
+     (only when at least one species actually has one of these flags) and
+     overrides `density` for the affected species before writing, leaving
+     genuinely-evolved species/fields byte-for-byte untouched.
+
+     **Correction found by direct review (same day)**: an earlier version of
+     this fix also synthesized `NV{name} = V_derived * AA * N_derived` for a
+     zero_current species. Checking the real `bsting_runs/helios_lowres_
+     beuler_short/data/BOUT.dmp.0.nc` dump directly (not just reading the
+     C++) showed this was wrong: it has `Ne`/`Ve` but genuinely no `NVe` at
+     all. Root cause: `EvolveMomentum` (the component that registers
+     `NV{name}` as a solver-integrated variable via `solver->add(NV,
+     "NV"+name)`, `evolve_momentum.cxx:29`) is only instantiated for a
+     species with `evolve_momentum` in its type list; `zero_current.cxx`'s
+     own `outputVars()` writes only `V{name}`, never `NV{name}`; and
+     `hermes-3.hxx`'s own `outputVars()` doc confirms it only ever calls
+     each active component's own `outputVars()` — no generic "derive
+     momentum from density+velocity" fallback exists anywhere in the C++.
+     So `NV{name}` for a zero_current species isn't a value real hermes-3
+     computes differently — it's a variable real hermes-3 never writes at
+     all. Corrected: `_species_fields` now skips `NV{name}` entirely for a
+     zero_current species (matching the real dump's variable set exactly)
+     and writes `V{name}` directly from the closure's own velocity value,
+     rather than round-tripping it through a synthesized momentum (which
+     would have also introduced a spurious floor mismatch: zero_current's
+     real formula floors N at a hardcoded `1e-5`, not this species'
+     possibly-different `density_floor`).
+
+     Verified directly (not just by reading the diff), against real ground
+     truth: (1) real hermes-3's own dump satisfies quasineutrality exactly
+     (`max|Ne - Nh+| = 2.22e-16` at t=0, `bsting_runs/helios_lowres_beuler_
+     short`, single-ion-species case where `Ne` should equal `Nh+`
+     identically) — confirming the *formula*, not just its Python
+     transcription, is what real hermes-3 itself produces. (2) A synthetic
+     two-snapshot trajectory with `Nh+`'s density perturbed between
+     snapshots confirms the recomputed `Ne` tracks `Nh+` via the real
+     quasineutral charge-balance formula exactly and changes between
+     snapshots (proving it isn't frozen). (3) A second synthetic trajectory
+     with `Nh+`'s momentum perturbed confirms the recomputed `Ve` matches
+     the real zero-current formula to `0.0` absolute difference, changes
+     over time, and that `NVe` is correctly absent from the written file
+     while `NVh+` (h+ genuinely evolves momentum) is correctly present.
+     All three round-trip correctly through `write_bout_dump` into the
+     written NetCDF. `tests/validation_runs/
+     trajectory_all_physics_curved_with_sheath` (the config `test_cli_run.py`
+     exercises) never hit this bug in the first place — that reference uses
+     `[e] type = evolve_density, evolve_momentum, evolve_pressure` (no
+     closures at all), so this was a real, previously-unexercised gap: no
+     existing validation run in this project's whole archive used
+     `quasineutral`/`zero_current` on a species whose trajectory was then
+     written out via `io/output.py` — the CLI end-to-end path onto a Helios-
+     style config (task #139) was the first time this combination was ever
+     actually run through the writer.
+
+- **2026-07-16 (task #137-#139): real-run audit of a Helios G1600
+  BOUT.inp found and fixed two real config-loader bugs, one of them a
+  genuine dropped-physics bug, not just friction.** Prompted by the user
+  running a real BOUT.inp (`$SCRATCH/bsting_runs/helios_lowres_beuler_short`,
+  a real hermes-3 example with `[e] type = quasineutral, zero_current,
+  evolve_pressure, anomalous_diffusion_3d`) through bsting_rf's own CLI and
+  needing to fabricate `[Ne]`/`[NVe]`/`[Ve]` sections and add `function = 0`
+  to `[Vh+]`/`[NVh+]` just to get it to load — sections/keys that don't
+  exist anywhere in the real input hermes-3 itself consumes.
+  1. **`[N{name}] source=`/`[P{name}] source=` (the real particle-fueling/
+     heating source term, `evolve_density.cxx:126-132`/`evolve_pressure.cxx:
+     135-142`) was being silently dropped** — `config/loader.py`'s
+     `_FIELD_KNOWN_KEYS` never included `"source"`, so it just tripped
+     `UnusedOptionWarning` and vanished; `physics/rhs.py` had no mechanism
+     anywhere to inject a user-prescribed spatial source into
+     `density_source`/`pressure_source` (only physics terms like
+     collisions/anomalous diffusion ever wrote to those). This is not one
+     of this project's documented "solver isn't PETSc, some knobs are
+     inert" simplifications — it's a real missing feature that silently
+     ran the user's Helios job with **zero particle/heat source** for its
+     full 1000-timestep trajectory. Fixed: `SpeciesConfig.density_source`/
+     `pressure_source` (new fields) hold the loader-evaluated, normalized
+     (`Nnorm*Omega_ci` / `QE*Nnorm*Tnorm*Omega_ci` — the real C++'s own
+     `source_normalisation`) source field; `_build_working_species` seeds
+     `working[name]["density_source"]`/`["pressure_source"]` from them
+     instead of a bare `0.0`, so every other physics term's own
+     contribution still adds on top exactly as before. `evolve_density`/
+     `evolve_pressure` already had a `source=` parameter wired to `ddt(N)`/
+     `ddt(P)` — confirmed from their own docstrings, which already called
+     out `[Ph+] source=` by name — so the only gap was the loader never
+     actually reading and passing it through.
+  2. **`load_initial_state` unconditionally required a `[N{name}]`/
+     `[NV{name}]`/`[P{name}]` section with `function=` for every species,
+     even electrons under `quasineutral`+`zero_current`** (density/
+     momentum algebraically overwritten from the ion species every
+     `rhs()` call — `physics/rhs.py::_resolve_closures` — so the initial
+     value is a meaningless placeholder that real hermes-3 never even
+     asks for; no such `[Ne]`/`[NVe]` section exists in the real input).
+     Separately, a genuinely-evolved field with no explicit `function=`
+     (real `[Vh+]`/`[NVh+]` have none) raised `LoaderError` instead of
+     defaulting to zero, unlike real hermes-3's own `FieldFactory` (missing
+     `function=` -> 0). Fixed: both cases (missing section, missing
+     `function=` key) now default to an all-zero field instead of raising
+     — same treatment applied to `[Vort]`'s own initial condition for
+     consistency. Verified directly against the real, *unmodified*
+     `bsting_runs/helios_lowres_beuler_short/data/BOUT.inp` (no fabricated
+     sections, no added `function=0`): loads cleanly, `h+` picks up both
+     `density_source`/`pressure_source`, `e` picks up `pressure_source`
+     (via `` `Ph+`:source ``) with `density_source=None` (correctly, since
+     `[Ne]` doesn't exist and isn't evolved), `h+` momentum and `e` density
+     correctly come back all-zero instead of erroring. Existing loader
+     end-to-end tests (`test_bout_inp_loader_end_to_end{,_full_physics}.py`,
+     6 tests) still pass — no regression.
+  3. **Noted but not fixed**: `low_n_diffuse_perp=true` (present on both
+     `[h+]`/`[e]` in the Helios input) has no port anywhere in
+     `physics/evolve_{density,momentum,pressure}.py` and wasn't previously
+     documented as a gap in this file — added to the Core fluid equations
+     table above. Likely small at the densities this project's grids
+     operate at, but a real, currently-silent gap.
+  All the *other* ignored options in the Helios job's warnings (`[solver]
+  type=beuler`/`snes_type`/`ksp_type`/`pc_type`/`pc_hypre_type`/
+  `lag_jacobian`/`use_coloring`/`max_nonlinear_iterations`, `[hermes]
+  show_timesteps`, `bndry_par_all=parallel_neumann_o1`) were re-confirmed
+  as intentional, already-documented simplifications (diffrax/Kvaerno5
+  always replaces the PETSc beuler backend; Y-parallel boundaries always
+  go through `physics/sheath_boundary_parallel.py`'s fixed formula rather
+  than respecting the BOUT.inp string) — not bugs, left as-is.
 
 - **2026-07-13 (latest, task #113-#118): widest-physics-combo validation
   found and fixed a real `collision_frequency` pipeline-ordering bug in

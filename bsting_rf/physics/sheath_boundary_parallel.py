@@ -210,6 +210,40 @@ def free_boundary_phisheath(phi_this: jnp.ndarray, phi_next_fci: jnp.ndarray) ->
     return extrapolate_sheath_o2(phi_this, phi_next_fci)
 
 
+def free_boundary_phi_guard(phi_this: jnp.ndarray, phi_next_fci: jnp.ndarray) -> jnp.ndarray:
+    """The actual GUARD/parallel-slice value real hermes-3's own
+    ``neumann_o1(phi, phiGradient)`` writes back into phi's ``yup()``/
+    ``ydown()`` (``sheath_boundary_parallel.cxx:270-271``:
+    ``phiGradient = extrapolate_grad_o2(phi); neumann_o1(phi,
+    phiGradient)``) -- NOT the face-averaged ``phisheath`` value
+    (``free_boundary_phisheath``, which additionally averages this against
+    ``phi_this``). Derivation: ``neumann_o1``'s own formula
+    (``getAt(f,0) = ythis(f) + value*(0+1)``) gives ``ynext_new =
+    phi_this + phiGradient = phi_this + (phi_this - phi_next_fci) =
+    2*phi_this - phi_next_fci``.
+
+    This matters because real hermes-3 then writes this corrected phi back
+    into ``state["fields"]["phi"]`` (``sheath_boundary_parallel.cxx:
+    341-345``, ``setBoundary(state["fields"]["phi"], phi)``) -- so ANY
+    OTHER component reading ``phi.yup()``/``phi.ydown()`` afterward (real
+    hermes-3's two-pass ``transform()``-then-``finally()`` scheduling
+    guarantees this for ``evolve_momentum.cxx``'s own ExB parallel-force
+    term, ``-Z*N*Grad_par(phi)``, computed in ``EvolveMomentum::
+    finally()``, which always runs strictly after every component's
+    ``transform()``, including ``sheath_boundary_parallel``'s) sees THIS
+    corrected value, not a raw FCI same-direction interpolation across the
+    invalid (field-line-left-domain) boundary. Found 2026-07-13 (task
+    #135) as the actual root cause of the "phi already set" branch's
+    ~18x/0.8-abs ``ddt(NVe)`` boundary discrepancy: it was never a bug in
+    the electron sheath velocity/phi formulas at all -- ``physics/rhs.py::
+    _apply_exb_drift`` was reading phi's raw, uncorrected FCI same-
+    direction neighbor for its own ``Grad_par(phi)`` term, and (before this
+    fix) ran *before* ``_apply_sheath_boundary`` in ``rhs()``'s call order,
+    so even a correctly-computed correction wouldn't have been visible to
+    it yet -- see ``rhs.py``'s own module docstring for the reordering."""
+    return 2.0 * phi_this - phi_next_fci
+
+
 def electron_velocity(
     dir: float,
     Te_sh: jnp.ndarray,

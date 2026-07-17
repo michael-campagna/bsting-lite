@@ -133,18 +133,30 @@ def test_loaded_initial_state_matches_hermes3_dump_exactly():
 
     raw_grid = load_raw_grid(GRID_FILE)
     run_config = load_run_config(BOUT_INP, raw_grid)
-    state = load_initial_state(BOUT_INP, raw_grid, run_config)
+    geometry = normalize_geometry(build_geometry(raw_grid, toroidal_y=True), run_config.normalization)
+    state = load_initial_state(BOUT_INP, raw_grid, run_config, geometry)
 
     mxg = raw_grid.mxg
     interior_x = slice(mxg, raw_grid.nx - mxg)
 
+    # N/NV/P: full array, guard cells included -- every species here
+    # declares `bndry_all = neumann`, and config/loader.py::
+    # load_initial_state now applies it (task #142, 2026-07-16), matching
+    # real hermes-3's own init()-time boundary application exactly (see
+    # PARITY.md's task #142 entry and test_bout_inp_loader_end_to_end.py's
+    # own version of this same check on a second, independent config).
     for name in ("h+", "e"):
         for field, prefix in (("density", "N"), ("momentum", "NV"), ("pressure", "P")):
             mine = np.asarray(state["species"][name][field])
             hermes3 = get_field(DMP_FILE, f"{prefix}{name}", t_index=0)
-            diff = np.abs(mine - hermes3)[interior_x]
+            diff = np.abs(mine - hermes3)
             assert diff.max() < 1e-13, f"{name}.{field}: max abs diff {diff.max():.3e}"
 
+    # Vort has no per-field boundary-condition concept in this codebase
+    # (its own X boundary is tied to phi's Laplacian solve, a separate
+    # mechanism -- RunConfig.vorticity_phi_boundary_inner/outer, not
+    # SpeciesConfig.*_bc) -- guard cells stay excluded here, unaffected by
+    # this fix.
     vort_mine = np.asarray(state["fields"]["vorticity"])
     vort_hermes3 = get_field(DMP_FILE, "Vort", t_index=0)
     diff = np.abs(vort_mine - vort_hermes3)[interior_x]

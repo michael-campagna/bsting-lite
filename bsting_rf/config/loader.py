@@ -43,12 +43,13 @@ from bsting_rf.config.components import (
 )
 from bsting_rf.config.coordinates import build_xyz_arrays
 from bsting_rf.config.expressions import evaluate
-from bsting_rf.config.normalization import Normalization
+from bsting_rf.config.normalization import QE, Normalization
 from bsting_rf.config.parser import load_bout_inp
 from bsting_rf.config.resolve import make_resolver
 from bsting_rf.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
+from bsting_rf.grid.geometry import Geometry
 from bsting_rf.grid.gridfile import RawGrid
-from bsting_rf.physics.boundary_x import XBoundaryCondition
+from bsting_rf.physics.boundary_x import XBoundaryCondition, apply_x_boundary
 from bsting_rf.physics.state import State
 
 
@@ -80,8 +81,42 @@ _HERMES_KNOWN_KEYS = {"components", "Tnorm", "Nnorm", "Bnorm"}
 _SPECIES_KNOWN_KEYS = {
     "type", "charge", "AA", "thermal_conduction", "kappa_coefficient",
     "recycle_multiplier", "recycle_energy_eV", "anomalous_D", "anomalous_chi", "anomalous_nu",
+    # Real hermes-3's species-level MMS flag (evolve_density.cxx/evolve_
+    # pressure.cxx/evolve_tracedensity.cxx): zeroes those components' own
+    # normalized-and-added copy of source= so only Solver::add_mms_sources'
+    # RAW (unnormalized) addition applies -- see the is_species_mms logic
+    # just below, which reproduces that raw-vs-normalized distinction
+    # directly (task #149, 2026-07-16 correction: this is NOT a pure
+    # double-add guard bsting_rf's single-add architecture can ignore, as
+    # first assumed -- the normalization difference itself is physically
+    # significant and was silently producing a ~1e26x-too-small source).
+    "mms",
 }
-_FIELD_KNOWN_KEYS = {"function", "bndry_all", "bndry_core", "bndry_xin", "bndry_xout"}
+# evolve_pressure.py always uses the p_div_v=true discretization (see its
+# own module docstring for why) -- a real hermes-3 option this port
+# doesn't individually respect, not an unrecognized one.
+_SPECIES_IGNORED_KEYS = {"p_div_v"}
+_FIELD_KNOWN_KEYS = {
+    "function", "source", "bndry_all", "bndry_core", "bndry_xin", "bndry_xout",
+    # MMS (see SpeciesConfig.density_solution's docstring): the exact
+    # manufactured solution, and "this component's ddt doesn't drive this
+    # field". "isMMS" is only real on [NV<name>] (evolve_momentum.cxx's
+    # discretization swap) but harmless to accept everywhere.
+    "solution", "disable_ddt", "isMMS",
+}
+_SOLUTION_KWARG = {"N": "density_solution", "P": "pressure_solution", "NV": "momentum_solution"}
+_DISABLE_DDT_KWARG = {"N": "density_disable_ddt", "P": "pressure_disable_ddt", "NV": "momentum_disable_ddt"}
+
+# real hermes-3's own source_normalisation (evolve_density.cxx:118,
+# evolve_pressure.cxx:124) -- the raw `source=` expression value is
+# divided by this to land in the same normalized units as ddt(N)/ddt(P).
+# Only N/P have a real `source=` option; evolve_momentum.cxx has no such
+# key (confirmed from source), so NV is deliberately absent here.
+_SOURCE_NORM = {
+    "N": lambda n: n.Nnorm * n.Omega_ci,
+    "P": lambda n: QE * n.Nnorm * n.Tnorm * n.Omega_ci,
+}
+_SOURCE_KWARG = {"N": "density_source", "P": "pressure_source"}
 # phi_dissipation defaults true in real hermes-3, but PARITY.md's
 # 2026-07-06 entry confirmed (not assumed) it is a structural no-op on
 # every FCI mesh regardless of value -- unlike the other "known but
@@ -106,9 +141,9 @@ _COLLISIONS_IGNORED_KEYS = {
 # the closest analog to hermes-3's own BDF/Newton CVODE. The rest are
 # real CVODE/PVODE-specific knobs (preconditioning, nonlinear iteration
 # caps, debug behavior) with no bsting_rf equivalent.
-_SOLVER_KNOWN_KEYS = {"mxstep", "rtol", "atol"}
+_SOLVER_KNOWN_KEYS = {"mxstep", "rtol", "atol", "mms", "mms_initialise"}
 _SOLVER_IGNORED_KEYS = {
-    "type", "debug_on_failure", "use_precon", "maxl", "max_nonlinear_iterations", "mms", "mms_initialise",
+    "type", "debug_on_failure", "use_precon", "maxl", "max_nonlinear_iterations",
 }
 
 
@@ -221,14 +256,43 @@ def _build_species_config(
         if key in section:
             kwargs[field] = _eval_field(section[key], x, y, z, resolve) / diffusion_norm
 
+    # Real evolve_density.cxx/evolve_pressure.cxx: `if (isMMS) final_source
+    # = 0.0;` -- their OWN normalized-and-added copy of source= is
+    # suppressed specifically because Solver::add_mms_sources (solver.cxx:
+    # 1562-1579) separately adds the SAME source= value completely RAW, no
+    # source_normalisation division at all. bsting_rf has no second
+    # addition (source is seeded into density_source/pressure_source
+    # exactly once, in physics/rhs.py::_build_working_species), so mirroring
+    # that raw/unnormalized behaviour means: an MMS species' source= must
+    # be stored UNNORMALIZED here, not divided by _SOURCE_NORM like a real
+    # physical (gas-puff/heating) source= is. Confirmed empirically (task
+    # #149, 2026-07-16): dividing an MMS source by Nnorm*Omega_ci~1e26
+    # produced a ~1e-31 phantom source, silently breaking the whole
+    # advection/source balance the manufactured solution depends on.
+    is_species_mms = bool(section.get("mms", False))
     for prefix, bc_field in (("N", "density_bc"), ("NV", "momentum_bc"), ("P", "pressure_bc")):
         field_section = parsed.get(f"{prefix}{name}", {})
-        bc = _build_bc_pair(field_section, make_resolver(parsed, [f"{prefix}{name}"], normalization=normalization))
+        field_resolve = make_resolver(parsed, [f"{prefix}{name}"], normalization=normalization)
+        bc = _build_bc_pair(field_section, field_resolve)
         if bc is not None:
             kwargs[bc_field] = bc
+        if prefix in _SOURCE_NORM and "source" in field_section:
+            raw = _eval_field(field_section["source"], x, y, z, field_resolve)
+            kwargs[_SOURCE_KWARG[prefix]] = raw if is_species_mms else raw / _SOURCE_NORM[prefix](normalization)
+        elif prefix == "NV" and is_species_mms and "source" in field_section:
+            # No _SOURCE_NORM entry for NV at all (real evolve_momentum.cxx
+            # has no source= concept in normal physics mode) -- only ever
+            # reachable via the MMS-only raw-add path, so always raw.
+            kwargs["momentum_source"] = _eval_field(field_section["source"], x, y, z, field_resolve)
+        if "solution" in field_section:
+            kwargs[_SOLUTION_KWARG[prefix]] = _eval_field(field_section["solution"], x, y, z, field_resolve)
+        if "disable_ddt" in field_section:
+            kwargs[_DISABLE_DDT_KWARG[prefix]] = bool(field_section["disable_ddt"])
+        if prefix == "NV" and "isMMS" in field_section:
+            kwargs["momentum_mms"] = bool(field_section["isMMS"])
         _warn_unused(field_section, f"{prefix}{name}", _FIELD_KNOWN_KEYS)
 
-    _warn_unused(section, name, _SPECIES_KNOWN_KEYS)
+    _warn_unused(section, name, _SPECIES_KNOWN_KEYS, ignored_keys=_SPECIES_IGNORED_KEYS)
     return SpeciesConfig(**kwargs)
 
 
@@ -290,10 +354,13 @@ def load_run_config(
     if solver_section:
         _warn_unused(solver_section, "solver", _SOLVER_KNOWN_KEYS, ignored_keys=_SOLVER_IGNORED_KEYS)
     solver_defaults = SolverConfig()
+    mms = bool(solver_section["mms"]) if "mms" in solver_section else solver_defaults.mms
     solver = SolverConfig(
         max_steps=int(solver_section["mxstep"]) if "mxstep" in solver_section else solver_defaults.max_steps,
         rtol=float(solver_section["rtol"]) if "rtol" in solver_section else solver_defaults.rtol,
         atol=float(solver_section["atol"]) if "atol" in solver_section else solver_defaults.atol,
+        mms=mms,
+        mms_initialise=bool(solver_section["mms_initialise"]) if "mms_initialise" in solver_section else mms,
     )
 
     run_config = RunConfig(
@@ -315,33 +382,76 @@ def load_run_config(
 
 
 def load_initial_state(
-    bout_inp_path: str | Path, raw_grid: RawGrid, run_config: RunConfig,
+    bout_inp_path: str | Path, raw_grid: RawGrid, run_config: RunConfig, geometry: Geometry,
 ) -> State:
     """Evaluate every evolved field's ``function =`` initial condition
     (the same expressions hermes-3's own FieldFactory evaluates) into a
-    real ``State`` pytree on ``raw_grid``'s shape."""
+    real ``State`` pytree on ``raw_grid``'s shape.
+
+    A missing section or missing ``function=`` defaults to an all-zero
+    field -- matching real hermes-3's own ``FieldFactory`` default for an
+    unspecified initial condition, not an error. In particular this means
+    a species using ``quasineutral``/``zero_current`` (density/momentum
+    algebraically derived from other species every ``rhs()`` call, see
+    ``physics/rhs.py::_resolve_closures``) needs no ``[N{name}]``/
+    ``[NV{name}]`` section at all: real hermes-3 examples using those
+    closures (e.g. an electron species under `quasineutral, zero_current`)
+    never define one either -- the placeholder initial value is
+    immediately overwritten and never actually used.
+
+    X guard cells of a field with a declared boundary condition
+    (``SpeciesConfig.{density,momentum,pressure}_bc``) are then corrected
+    via ``physics/boundary_x.py::apply_x_boundary`` -- ``FieldFactory``'s
+    raw expression evaluation covers the *whole* grid including guard
+    cells (just continuing the analytic function, e.g. a straight line for
+    a linear ``function=``), but real BOUT++ immediately applies the
+    field's own boundary condition on top of that before the model ever
+    sees it (matching ``physics/boundary_x.py``'s own module docstring for
+    the *transient* per-``rhs()`` case; this is the *initial* application,
+    at the same point real BOUT++'s ``init()`` does it). Confirmed against
+    two independent real hermes-3 references, not assumed (task #142,
+    2026-07-16): both a mixed dirichlet_o2/neumann case (Helios G1600) and
+    a pure-neumann case (``thermal_conduction_curved``) match hermes-3's
+    own dumped t=0 guard-cell values to machine precision once this
+    correction is applied, and do *not* match without it."""
     parsed = load_bout_inp(bout_inp_path)
     x, y, z = build_xyz_arrays(raw_grid)
+    mxg = run_config.mxg
 
     species_state: dict[str, dict[str, jnp.ndarray]] = {}
     for sp in run_config.species_config:
         entry: dict[str, jnp.ndarray] = {}
-        for prefix, field_key in (("N", "density"), ("NV", "momentum"), ("P", "pressure")):
+        for prefix, field_key, bc, solution in (
+            ("N", "density", sp.density_bc, sp.density_solution),
+            ("NV", "momentum", sp.momentum_bc, sp.momentum_solution),
+            ("P", "pressure", sp.pressure_bc, sp.pressure_solution),
+        ):
             section_name = f"{prefix}{sp.name}"
             section = parsed.get(section_name)
-            if section is None or "function" not in section:
-                raise LoaderError(f"No [{section_name}] function= initial condition found")
-            resolve = make_resolver(parsed, [section_name], normalization=run_config.normalization)
-            entry[field_key] = _eval_field(section["function"], x, y, z, resolve)
+            if run_config.solver.mms_initialise and solution is not None:
+                # Real BOUT-dev's Solver::add(): "Load solution at t = 0"
+                # (solver.cxx:169-177/232-240) -- replaces the normal
+                # function=-driven IC entirely, not layered on top of it.
+                value = solution
+            elif section is None or "function" not in section:
+                value = jnp.zeros_like(x)
+            else:
+                resolve = make_resolver(parsed, [section_name], normalization=run_config.normalization)
+                value = _eval_field(section["function"], x, y, z, resolve)
+            if bc is not None:
+                inner, outer = bc
+                value = apply_x_boundary(value, geometry.dx, mxg, inner, outer)
+            entry[field_key] = value
         species_state[sp.name] = entry
 
     fields: dict[str, jnp.ndarray] = {}
     if run_config.include_vorticity:
         section = parsed.get("Vort")
         if section is None or "function" not in section:
-            raise LoaderError("include_vorticity is set but no [Vort] function= initial condition found")
-        _warn_unused(section, "Vort", _VORT_IC_KNOWN_KEYS)
-        resolve = make_resolver(parsed, ["Vort"], normalization=run_config.normalization)
-        fields["vorticity"] = _eval_field(section["function"], x, y, z, resolve)
+            fields["vorticity"] = jnp.zeros_like(x)
+        else:
+            _warn_unused(section, "Vort", _VORT_IC_KNOWN_KEYS)
+            resolve = make_resolver(parsed, ["Vort"], normalization=run_config.normalization)
+            fields["vorticity"] = _eval_field(section["function"], x, y, z, resolve)
 
     return {"species": species_state, "fields": fields}

@@ -53,7 +53,7 @@ def cli_output_dir(tmp_path_factory):
 
 
 def test_cli_produces_xhermes_readable_output(cli_output_dir):
-    ds = xhermes.open(str(cli_output_dir / "data"))
+    ds = xhermes.open(str(cli_output_dir))
     assert set(ds.attrs["components"]) == {
         "h+", "e", "collisions", "vorticity", "sheath_boundary_parallel", "diamagnetic_drift_fci",
     }
@@ -67,7 +67,7 @@ def test_cli_trajectory_tracks_hermes3_reference(cli_output_dir):
     mxg = raw_grid.mxg
     interior_x = slice(mxg, raw_grid.nx - mxg)
 
-    ds = xhermes.open(str(cli_output_dir / "data"), unnormalise=False)
+    ds = xhermes.open(str(cli_output_dir), unnormalise=False)
     for name in TOL:
         mine = ds[name].values
         for t_index in range(NOUT + 1):

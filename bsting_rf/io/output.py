@@ -1,8 +1,10 @@
 """NetCDF writer producing hermes-3-style BOUT.dmp output.
 
 Goal: a bsting_rf run directory should be readable by the same tools used
-for real BSTING/hermes-3 runs -- in particular ``xhermes.open(run_dir /
-"data")``, which is what ``$HOME/process_outputs/read_hermes.py`` calls.
+for real BSTING/hermes-3 runs -- in particular ``xhermes.open(run_dir)``
+(the same directory ``BOUT.inp``/``BOUT.dmp.*.nc`` already live in, no
+further nesting), which is what ``$HOME/process_outputs/read_hermes.py``
+calls.
 
 Two things confirmed empirically against a real hermes-3 dump (see
 PARITY.md's io change-log) shaped this design:
@@ -48,7 +50,7 @@ from bsting_rf.config.schema import RunConfig
 from bsting_rf.fci.transform import FCITransform
 from bsting_rf.grid.geometry import Geometry
 from bsting_rf.grid.gridfile import RawGrid
-from bsting_rf.physics.rhs import compute_phi_trajectory
+from bsting_rf.physics.rhs import compute_closure_species_trajectory, compute_phi_trajectory
 from bsting_rf.physics.state import State
 
 BOUT_VERSION = 5.2  # format-compatibility marker, matches the BOUT-dev version validated against
@@ -189,14 +191,42 @@ def _species_fields(
     attrs_base = {"cell_location": "CELL_CENTRE", "direction_y": "Standard", "direction_z": "Standard"}
     out: dict[str, xr.DataArray] = {}
 
+    # quasineutral/zero_current/fixed_fraction species never get their
+    # derived density/velocity written back into the integrated State (no
+    # ddt for a non-evolved field) -- the raw trajectory below would
+    # otherwise dump a value frozen at the initial-condition placeholder for
+    # every single saved snapshot. Recomputed here the same way phi is
+    # (compute_phi_trajectory, above) -- see compute_closure_species_
+    # trajectory's own docstring.
+    closure_N = closure_V = None
+    if any(sp.quasineutral or sp.zero_current or sp.fixed_fraction is not None for sp in run_config.species_config):
+        closure_N, closure_V = compute_closure_species_trajectory(run_config, trajectory)
+
     for sp in run_config.species_config:
         entry = trajectory["species"].get(sp.name)
         if entry is None:
             continue
 
         arrays = {k: np.asarray(v, dtype="float64") for k, v in entry.items()}
+        if closure_N is not None and (sp.quasineutral or sp.fixed_fraction is not None):
+            arrays["density"] = np.asarray(closure_N[sp.name], dtype="float64")
+
+        # zero_current: real hermes-3's own zero_current.cxx never writes
+        # "NV{name}" at all -- EvolveMomentum (the component that registers
+        # NV as a solver-integrated variable) is only instantiated for a
+        # species with evolve_momentum, and zero_current.cxx's own
+        # outputVars() writes only "V{name}" (confirmed directly against a
+        # real dump: bsting_runs/helios_lowres_beuler_short's Ne/Ve exist,
+        # NVe does not). So "NV{name}" is skipped entirely here for such a
+        # species, rather than inventing a momentum value hermes-3 itself
+        # never produces (an earlier version of this function did exactly
+        # that, found wrong by a user's own review, task #141 follow-up).
+        skip_momentum = closure_V is not None and sp.zero_current
+
         for field_key, prefix in _FIELD_KEY_TO_PREFIX.items():
             if field_key not in arrays:
+                continue
+            if field_key == "momentum" and skip_momentum:
                 continue
             varname = f"{prefix}{sp.name}"
             out[varname] = xr.DataArray(
@@ -224,7 +254,28 @@ def _species_fields(
                     "long_name": f"{sp.name} temperature",
                 },
             )
-        if "density" in arrays and "momentum" in arrays:
+        if skip_momentum:
+            # zero_current_velocity is the real closure value itself --
+            # write it directly (exactly what zero_current.cxx's own
+            # outputVars() does), not re-derived through a momentum
+            # round-trip (which would also introduce a spurious floor
+            # mismatch: zero_current's own formula floors N at a hardcoded
+            # 1e-5, not this species' possibly-different density_floor).
+            V = np.asarray(closure_V[sp.name], dtype="float64")
+            out[f"V{sp.name}"] = xr.DataArray(
+                V,
+                dims=dims,
+                attrs={
+                    **attrs_base,
+                    "source": "bsting_rf",
+                    "species": sp.name,
+                    "conversion": normalization.Cs0,
+                    "units": "m / s",
+                    "standard_name": "velocity",
+                    "long_name": f"{sp.name} parallel velocity",
+                },
+            )
+        elif "density" in arrays and "momentum" in arrays:
             N_floor = np.maximum(arrays["density"], sp.density_floor)
             V = arrays["momentum"] / (N_floor * sp.AA)
             out[f"V{sp.name}"] = xr.DataArray(
@@ -302,11 +353,22 @@ def write_bout_dump(
     trajectory: State,
     transform: FCITransform | None = None,
 ) -> Path:
-    """Write a bsting_rf trajectory as a hermes-3-style ``data/BOUT.dmp.0.nc``
-    (plus copies of BOUT.inp/BOUT.settings), so the run directory can be
-    opened exactly like a real BSTING/hermes-3 run, e.g.::
+    """Write a bsting_rf trajectory as a hermes-3-style ``BOUT.dmp.0.nc``
+    (plus copies of BOUT.inp/BOUT.settings) directly into ``out_dir``, so
+    the run directory can be opened exactly like a real BSTING/hermes-3 run,
+    e.g.::
 
-        xhermes.open(out_dir / "data")
+        xhermes.open(out_dir)
+
+    ``out_dir`` is the same directory real BOUT++/hermes-3 itself treats as
+    "the data directory" -- BOUT.inp and BOUT.dmp.*.nc always live side by
+    side there (confirmed directly against a real run's own layout), never
+    one nested inside the other. In particular this is the *same* directory
+    ``cli/run.py::run()`` already reads ``BOUT.inp`` from (``bout_inp_path =
+    data_dir / "BOUT.inp"``) -- writing into a freshly-created ``out_dir /
+    "data"`` subfolder here would silently produce a spurious double-nested
+    ``data/data/BOUT.dmp.0.nc`` instead (a real bug this docstring/behavior
+    previously had, found 2026-07-16 from a user's own run directory).
 
     Parameters
     ----------
@@ -322,8 +384,7 @@ def write_bout_dump(
         Optional; if given, ``has_bndry_yup``/``has_bndry_ydown`` are written
         from its boundary masks.
     """
-    out_dir = Path(out_dir)
-    data_dir = out_dir / "data"
+    data_dir = Path(out_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
 
     bout_inp_path = Path(bout_inp_path)

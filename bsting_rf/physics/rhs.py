@@ -55,6 +55,31 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
         (``state["fields"]["phi"]``). Either way the resulting Phi feeds an
         Arakawa-bracket advection term (N/NV/P) plus evolve_momentum's
         parallel electric-field force. (``_apply_exb_drift``)
+
+        **``_apply_sheath_boundary`` runs here too, BEFORE
+        ``_apply_exb_drift`` -- not at step 6 below, where it used to run
+        alone.** Found 2026-07-13 (task #135), the same bug class as 5c-2's
+        own entry above: real hermes-3 writes sheath_boundary_parallel's
+        own boundary-corrected phi guard values back into
+        ``state["fields"]["phi"]`` (``sheath_boundary_parallel.cxx:
+        341-345``), and since ``EvolveMomentum::finally()`` (home of the
+        ExB parallel-force term, ``-Z*N*Grad_par(phi)``) always runs in the
+        scheduler's second pass -- strictly after every component's first
+        pass, including sheath_boundary_parallel's -- it always sees the
+        corrected value there. bsting_rf's `_apply_exb_drift` needs that
+        SAME correction (``physics/sheath_boundary_parallel.py::
+        free_boundary_phi_guard``) threaded into its own ``Grad_par(phi)``
+        (``physics/drifts.py::exb_parallel_force``'s ``phi_up``/
+        ``phi_down`` params) or it silently uses phi's raw, invalid
+        (field-line-left-domain) FCI same-direction interpolation at every
+        boundary point instead -- this was the actual root cause of the
+        "phi already set" branch's long-deferred ~18x/0.8-abs ``ddt(NVe)``
+        boundary discrepancy (never a bug in the electron sheath velocity/
+        phi formulas themselves, which were correct all along). Step 6
+        below still runs ``_apply_sheath_boundary`` as a fallback for
+        configurations with neither ``include_vorticity`` nor
+        ``drift.enable_exb_drift`` (e.g. the always-zero-current branch, no
+        phi to correct anyway).
     5. collisions: iterates every electron-ion and ion-ion pair, adding
        momentum/energy_source contributions to both species in each pair.
        (``_apply_collisions``)
@@ -106,7 +131,10 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
         ``evolve_pressure``. (``_apply_thermal_conduction``)
     6. sheath_boundary_parallel: computes the boundary-guard overrides
        (Ni_next/Pi_next/Vi_next) evolve_momentum needs at points where a
-       field line leaves the domain. (``_apply_sheath_boundary``)
+       field line leaves the domain. Actually invoked at step 4b above when
+       ``include_vorticity`` or ``drift.enable_exb_drift`` is set (see
+       that step's own note); this step is the fallback call for every
+       other configuration. (``_apply_sheath_boundary``)
     6b. recycling (gated by ``config.include_target_recycling``,
         target/y-boundary branch only -- see physics/recycling.py):
         converts each recycling-enabled ion's outward sheath particle flux
@@ -160,7 +188,7 @@ from bsting_rf.physics.collisions import (
     neutral_neutral_collision_frequency,
 )
 from bsting_rf.operators.parallel import grad_par
-from bsting_rf.physics.boundary_x import XBoundaryCondition, apply_x_boundary
+from bsting_rf.physics.boundary_x import XBoundaryCondition, apply_x_boundary, apply_x_boundary_to_ddt
 from bsting_rf.physics.drifts import diamagnetic_drift_sources, exb_advection_term, exb_parallel_force
 from bsting_rf.physics.quasineutral import quasineutral_density
 from bsting_rf.physics.fixed_fraction_ions import fixed_fraction_density
@@ -171,6 +199,7 @@ from bsting_rf.physics.sheath_boundary_parallel import (
     dirichlet_o2,
     electron_sheath_heat_flux,
     electron_velocity,
+    free_boundary_phi_guard,
     free_boundary_phisheath,
     interpolate_sheath_o1,
     ion_boundary_values,
@@ -238,7 +267,17 @@ def _build_working_species(state: State, config: RunConfig) -> Working:
     are always read directly and are never ``None``; only the ``evolve_*``
     flags (checked later, in ``_finally_pass``) decide whether a species
     actually gets a nonzero ddt for them. Closures (quasineutral/
-    zero_current, next) may still override N/V below."""
+    zero_current, next) may still override N/V below.
+
+    ``density_source``/``pressure_source`` are seeded from
+    ``SpeciesConfig.density_source``/``pressure_source`` (the real
+    hermes-3 ``[N{name}]``/``[P{name}] source=`` prescribed particle/
+    pressure source, already normalized by the loader) rather than a bare
+    ``0.0`` -- every other physics term below still ``+``\\ s its own
+    contribution on top, exactly matching real hermes-3's own
+    ``add(species["density_source"], final_source)`` in
+    ``evolve_density.cxx``/``evolve_pressure.cxx``, which is one of the
+    first writes to this field, not the only one."""
     working: Working = {}
     for sp in config.species_config:
         sp_state = state["species"][sp.name]
@@ -250,10 +289,10 @@ def _build_working_species(state: State, config: RunConfig) -> Working:
             "P": P,
             "V": NV / (sp.AA * Nlim),
             "T": P / Nlim,
-            "density_source": 0.0,
-            "momentum_source": 0.0,
+            "density_source": sp.density_source if sp.density_source is not None else 0.0,
+            "momentum_source": sp.momentum_source if sp.momentum_source is not None else 0.0,
             "energy_source": 0.0,
-            "pressure_source": 0.0,
+            "pressure_source": sp.pressure_source if sp.pressure_source is not None else 0.0,
             "collision_frequency": 0.0,
         }
     return working
@@ -338,12 +377,26 @@ def _apply_diamagnetic_drift(working: Working, config: RunConfig, geometry: Geom
 
 
 def _apply_exb_drift(
-    working: Working, config: RunConfig, geometry: Geometry, transform: FCITransform, phi: jnp.ndarray,
+    working: Working,
+    config: RunConfig,
+    geometry: Geometry,
+    transform: FCITransform,
+    phi: jnp.ndarray,
+    phi_up: jnp.ndarray | None = None,
+    phi_down: jnp.ndarray | None = None,
 ) -> None:
     """``phi`` is a prescribed (not self-consistently solved) electrostatic
     potential -- see physics/drifts.py's module docstring. Skips species
     with zero charge, matching every evolve_*'s own ``fabs(charge) > 1e-5``/
     ``Z != 0.0`` guard.
+
+    ``phi_up``/``phi_down`` (optional, task #135): the sheath-boundary-
+    corrected Y-parallel-slice values for ``exb_parallel_force``'s own
+    ``Grad_par(phi)`` -- see that function's own docstring and ``rhs.py``'s
+    module docstring for why this is needed and how it's computed
+    (``_apply_sheath_boundary`` must run, and its phi correction be
+    threaded in here, BEFORE this call -- not after, as an earlier version
+    of this pipeline had it).
     """
     for sp in config.species_config:
         if sp.charge == 0.0:
@@ -353,7 +406,7 @@ def _apply_exb_drift(
         w["momentum_source"] = (
             w["momentum_source"]
             + exb_advection_term(w["NV"], phi, geometry)
-            + exb_parallel_force(sp.charge, w["N"], phi, transform, geometry)
+            + exb_parallel_force(sp.charge, w["N"], phi, transform, geometry, phi_up, phi_down)
         )
         w["pressure_source"] = w["pressure_source"] + exb_advection_term(w["P"], phi, geometry)
 
@@ -846,8 +899,9 @@ def _apply_fixed_fraction_radiation(working: Working, config: RunConfig, geometr
 def _apply_sheath_boundary(
     working: Working, config: RunConfig, transform: FCITransform, fv_geometry: FVGeometry,
     phi: jnp.ndarray | None,
-) -> dict[str, dict[str, jnp.ndarray]]:
-    """Returns {species_name: {"Nlim_up_bndry": ..., ...}} -- the
+) -> tuple[dict[str, dict[str, jnp.ndarray]], jnp.ndarray | None, jnp.ndarray | None]:
+    """Returns ``(overrides, phi_up_corrected, phi_down_corrected)``.
+    ``overrides`` is ``{species_name: {"Nlim_up_bndry": ..., ...}}`` -- the
     ``evolve_momentum`` ``*_bndry`` kwargs (pressure override consumed by
     evolve_momentum's own pressure_force term, not evolve_pressure -- see
     its signature). Ions AND electrons both get an entry now (task #128,
@@ -864,11 +918,21 @@ def _apply_sheath_boundary(
     array (vorticity already solved phi earlier this same rhs() call) ->
     the free-boundary branch (``free_boundary_phisheath``, using phi's own
     real FCI-interpolated same-direction neighbor).
+
+    ``phi_up_corrected``/``phi_down_corrected`` (task #135, only non-None
+    when ``phi is not None``): the same boundary-corrected phi guard
+    values real hermes-3 writes back into ``state["fields"]["phi"]``
+    (``physics/sheath_boundary_parallel.py::free_boundary_phi_guard``) --
+    full-shape arrays, natural ``yup``/``ydown`` everywhere except at
+    boundary points. The CALLER must thread these into ``_apply_exb_drift``
+    (its own ``Grad_par(phi)`` term needs them) and must call this function
+    BEFORE ``_apply_exb_drift``, not after -- see this module's own
+    docstring.
     """
     overrides: dict[str, dict[str, jnp.ndarray]] = {}
     electron = next((sp for sp in config.species_config if sp.is_electron), None)
     if electron is None:
-        return overrides
+        return overrides, None, None
 
     we = working[electron.name]
     Ne, Te, Pe = we["N"], we["T"], we["P"]
@@ -930,10 +994,18 @@ def _apply_sheath_boundary(
     Ne_sh_fwd = interpolate_sheath_o1(Ne, Ne_next_fwd)
     Ne_sh_bwd = interpolate_sheath_o1(Ne, Ne_next_bwd)
 
+    phi_up_corrected: jnp.ndarray | None = None
+    phi_down_corrected: jnp.ndarray | None = None
     if phi is not None:
         phi_up, phi_down = yup(phi, transform), ydown(phi, transform)
         phisheath_raw_fwd = free_boundary_phisheath(phi, phi_up)
         phisheath_raw_bwd = free_boundary_phisheath(phi, phi_down)
+        phi_up_corrected = jnp.where(
+            transform.forward.is_boundary, free_boundary_phi_guard(phi, phi_up), phi_up,
+        )
+        phi_down_corrected = jnp.where(
+            transform.backward.is_boundary, free_boundary_phi_guard(phi, phi_down), phi_down,
+        )
     else:
         phisheath_raw_fwd = zero_current_phi(ion_sum_fwd, Te, Me, Ge, wall_potential)
         phisheath_raw_bwd = zero_current_phi(ion_sum_bwd, Te, Me, Ge, wall_potential)
@@ -968,7 +1040,7 @@ def _apply_sheath_boundary(
         + jnp.where(transform.backward.is_boundary, heat_flux_bwd, 0.0)
     )
 
-    return overrides
+    return overrides, phi_up_corrected, phi_down_corrected
 
 
 def _apply_target_recycling(
@@ -1037,6 +1109,42 @@ def _compute_fastest_wave(working: Working, config: RunConfig) -> jnp.ndarray | 
     return fastest_wave
 
 
+def _apply_x_boundary_to_entry(entry: dict[str, jnp.ndarray], sp, geometry: Geometry) -> dict[str, jnp.ndarray]:
+    """Guard-cell half of replicating real BOUT++'s solver-excludes-guard-
+    cells design -- see ``physics/boundary_x.py::apply_x_boundary_to_ddt``'s
+    own docstring for the full derivation. Only touches a field whose
+    species actually has a declared boundary condition (``None`` means
+    this project's existing "leave guard cells untouched" behaviour,
+    unchanged); a species with no ``ddt`` at all for a field (not evolved)
+    is already all-zero everywhere, which trivially still satisfies any
+    zero-valued differentiated constraint, so this is always safe to call
+    unconditionally on every species' ``entry``."""
+    for field_key, bc in (("density", sp.density_bc), ("momentum", sp.momentum_bc), ("pressure", sp.pressure_bc)):
+        if bc is None:
+            continue
+        inner, outer = bc
+        entry[field_key] = apply_x_boundary_to_ddt(entry[field_key], geometry.dx, geometry.mxg, inner, outer)
+    return entry
+
+
+def _apply_disable_ddt_to_entry(entry: dict[str, jnp.ndarray], sp) -> dict[str, jnp.ndarray]:
+    """MMS ``disable_ddt=`` (real evolve_density.cxx/evolve_pressure.cxx/
+    evolve_momentum.cxx: ``ddt(N) = 0.0;`` etc., unconditionally, at the
+    very end of ``finally()``) -- see SpeciesConfig.density_solution's
+    docstring. Zeroes the WHOLE array (not just the interior), matching the
+    real C++'s plain ``Field3D`` assignment; called before
+    ``_apply_x_boundary_to_entry`` so a (rare, currently unused by any real
+    MMS test) declared boundary condition still gets to track a disabled
+    field's own guard cells afterwards."""
+    if sp.density_disable_ddt:
+        entry["density"] = jnp.zeros_like(entry["density"])
+    if sp.momentum_disable_ddt:
+        entry["momentum"] = jnp.zeros_like(entry["momentum"])
+    if sp.pressure_disable_ddt:
+        entry["pressure"] = jnp.zeros_like(entry["pressure"])
+    return entry
+
+
 def _finally_pass(
     working: Working,
     overrides: dict[str, dict[str, jnp.ndarray]],
@@ -1075,7 +1183,8 @@ def _finally_pass(
                 neutral_viscosity=sp.neutral_mixed_viscosity,
             )
             entry = {"density": ddt_N, "momentum": ddt_NV, "pressure": ddt_P}
-            dstate_species[sp.name] = entry
+            entry = _apply_disable_ddt_to_entry(entry, sp)
+            dstate_species[sp.name] = _apply_x_boundary_to_entry(entry, sp, geometry)
             continue
 
         # hermes-3's evolve_density/evolve_momentum/evolve_pressure all read a
@@ -1101,7 +1210,7 @@ def _finally_pass(
             entry["momentum"] = evolve_momentum(
                 N, w["NV"], w["P"], sp.AA, geometry, transform,
                 wave_speed=species_wave_speed, momentum_source=w["momentum_source"],
-                density_floor=sp.density_floor, **ov,
+                density_floor=sp.density_floor, isMMS=sp.momentum_mms, **ov,
             )
 
         if sp.evolve_pressure:
@@ -1113,7 +1222,8 @@ def _finally_pass(
                 density_floor=sp.density_floor, dissipative=sp.dissipative,
             )
 
-        dstate_species[sp.name] = entry
+        entry = _apply_disable_ddt_to_entry(entry, sp)
+        dstate_species[sp.name] = _apply_x_boundary_to_entry(entry, sp, geometry)
 
     return {"species": dstate_species, "fields": {}}
 
@@ -1355,10 +1465,31 @@ def build_rhs(
                 raise ValueError(
                     f"Unknown vorticity_laplacian_method={config.vorticity_laplacian_method!r}"
                 )
-            _apply_exb_drift(working, config, geometry, transform, phi)
+            overrides, phi_up_corrected, phi_down_corrected = ({}, None, None)
+            sheath_boundary_applied = False
+            if config.include_sheath_boundary_parallel:
+                overrides, phi_up_corrected, phi_down_corrected = _apply_sheath_boundary(
+                    working, config, transform, fv_geometry, phi,
+                )
+                sheath_boundary_applied = True
+            _apply_exb_drift(
+                working, config, geometry, transform, phi, phi_up_corrected, phi_down_corrected,
+            )
         elif config.drift.enable_exb_drift:
             phi = state["fields"]["phi"]
-            _apply_exb_drift(working, config, geometry, transform, phi)
+            overrides, phi_up_corrected, phi_down_corrected = ({}, None, None)
+            sheath_boundary_applied = False
+            if config.include_sheath_boundary_parallel:
+                overrides, phi_up_corrected, phi_down_corrected = _apply_sheath_boundary(
+                    working, config, transform, fv_geometry, phi,
+                )
+                sheath_boundary_applied = True
+            _apply_exb_drift(
+                working, config, geometry, transform, phi, phi_up_corrected, phi_down_corrected,
+            )
+        else:
+            overrides = {}
+            sheath_boundary_applied = False
         divjdia_total = None
         if config.include_vorticity:
             divjdia_total = _apply_vorticity_diamagnetic(working, config, geometry, phi)
@@ -1380,9 +1511,8 @@ def build_rhs(
         if config.include_ion_viscosity:
             _apply_ion_viscosity(working, config, geometry, transform, fv_geometry)
         _apply_thermal_conduction(working, config, transform)
-        overrides = {}
-        if config.include_sheath_boundary_parallel:
-            overrides = _apply_sheath_boundary(working, config, transform, fv_geometry, phi)
+        if config.include_sheath_boundary_parallel and not sheath_boundary_applied:
+            overrides, _, _ = _apply_sheath_boundary(working, config, transform, fv_geometry, phi)
         if config.include_target_recycling:
             _apply_target_recycling(working, config, overrides, fv_geometry)
         if config.include_electron_force_balance:
@@ -1534,6 +1664,68 @@ def compute_phi_trajectory(geometry: Geometry, config: RunConfig, trajectory: St
         )
 
     return jax.vmap(_phi_at, in_axes=(0, 0))(Vort_traj, pressures_traj)
+
+
+def compute_closure_species_trajectory(
+    config: RunConfig, trajectory: State,
+) -> tuple[dict[str, jnp.ndarray], dict[str, jnp.ndarray]]:
+    """Recomputes density/velocity at every saved trajectory snapshot for
+    species whose N and/or V are algebraic closures (``quasineutral``/
+    ``zero_current``/``fixed_fraction``) rather than genuinely integrated --
+    the same "not part of State, recompute for the dump" situation
+    ``compute_phi_trajectory`` above already handles for phi, just never
+    applied to these. A non-evolved field never gets a ddt, so the raw saved
+    trajectory for e.g. a quasineutral+zero_current electron's "density"/
+    "momentum" is frozen at its ``load_initial_state`` placeholder forever
+    (0, or whatever IC was given) -- not the real, evolving physics value
+    real hermes-3 itself dumps (its own ``state`` is rebuilt and the closure
+    re-derived every ``rhs()`` call, so its dump always reflects the current
+    derived value). Mirrors ``_resolve_closures`` exactly (same formulas,
+    same species-list-order single-pass assumption -- see that function's
+    own docstring), just vmapped over the saved-snapshot axis instead of run
+    once per RHS evaluation.
+
+    Returns ``(N_by_species, V_by_species)``, each a dict of ``(nt, nx, ny,
+    nz)`` arrays for every species in ``config.species_config`` -- species
+    with no closure just pass their raw trajectory value through unchanged,
+    so callers don't need to special-case which species were actually
+    affected.
+    """
+    electron = next((s for s in config.species_config if s.is_electron), None)
+
+    def _at(N_by_species, V_by_species):
+        N_out = dict(N_by_species)
+        V_out = dict(V_by_species)
+        for sp in config.species_config:
+            if sp.fixed_fraction is not None:
+                N_out[sp.name] = fixed_fraction_density(N_out[electron.name], sp.fixed_fraction)
+            if sp.quasineutral:
+                charge_density_other = sum(
+                    (other.charge * N_out[other.name])
+                    for other in config.species_config
+                    if other.name != sp.name and other.charge != 0.0
+                )
+                N_out[sp.name] = quasineutral_density(charge_density_other, sp.charge)
+            if sp.zero_current:
+                current_other = sum(
+                    (other.charge * N_out[other.name] * V_out[other.name])
+                    for other in config.species_config
+                    if other.name != sp.name and other.charge != 0.0
+                )
+                V_out[sp.name] = zero_current_velocity(current_other, N_out[sp.name], sp.charge)
+        return N_out, V_out
+
+    N_traj: dict[str, jnp.ndarray] = {}
+    V_traj: dict[str, jnp.ndarray] = {}
+    for sp in config.species_config:
+        sp_traj = trajectory["species"][sp.name]
+        N = jnp.asarray(sp_traj["density"])
+        NV = jnp.asarray(sp_traj["momentum"])
+        Nlim = jnp.maximum(N, sp.density_floor)
+        N_traj[sp.name] = N
+        V_traj[sp.name] = NV / (sp.AA * Nlim)
+
+    return jax.vmap(_at, in_axes=(0, 0))(N_traj, V_traj)
 
 
 def assert_structure_preserved(rhs: RHS, t: float, state: State, args: Any) -> None:

@@ -48,25 +48,23 @@ def test_loaded_initial_state_matches_hermes3_dump_exactly():
 
     raw_grid = load_raw_grid(GRID_FILE)
     run_config = load_run_config(BOUT_INP, raw_grid)
-    state = load_initial_state(BOUT_INP, raw_grid, run_config)
+    geometry = normalize_geometry(build_geometry(raw_grid, toroidal_y=True), run_config.normalization)
+    state = load_initial_state(BOUT_INP, raw_grid, run_config, geometry)
 
-    # x guard cells (0, 1, nx-2, nx-1) are excluded, matching every other
-    # test in this project: config/coordinates.py's own x formula matches
-    # hermes-3's FieldFactory exactly at every interior point but not at
-    # guard cells (hermes-3 uses a reflected-about-the-boundary convention
-    # there instead of a linear extrapolation) -- see its module
-    # docstring. A function= that depends on x (like this run's own
-    # `1 + 0.06*sin(0.9*x) + ...`) will therefore differ at x guard cells
-    # specifically, exactly as already documented and scoped, never at any
-    # interior point.
-    mxg = raw_grid.mxg
-    interior_x = slice(mxg, raw_grid.nx - mxg)
-
+    # Full array, guard cells included: task #142 (2026-07-16) found the
+    # earlier guard-cell exclusion here was covering up a real bug, not a
+    # genuine hermes-3/bsting_rf coordinate-convention difference --
+    # config/loader.py::load_initial_state now applies each species'
+    # declared boundary condition (physics/boundary_x.py::apply_x_boundary)
+    # to the freshly-evaluated function=, exactly matching what real
+    # hermes-3 does at init(), confirmed here (a pure-neumann case) and
+    # separately against a real Helios G1600 run (a mixed dirichlet_o2/
+    # neumann case) to machine precision -- see PARITY.md's task #142 entry.
     for name in ("h+", "e"):
         for field, prefix in (("density", "N"), ("momentum", "NV"), ("pressure", "P")):
             mine = np.asarray(state["species"][name][field])
             hermes3 = get_field(DMP_FILE, f"{prefix}{name}", t_index=0)
-            diff = np.abs(mine - hermes3)[interior_x]
+            diff = np.abs(mine - hermes3)
             assert diff.max() < 1e-13, (
                 f"{name}.{field}: initial condition max abs diff {diff.max():.3e} vs hermes-3's own dump"
             )
@@ -96,7 +94,7 @@ def test_loaded_run_config_produces_correct_rhs():
     fv_geometry = build_fv_geometry(geometry, transform)
     rhs = build_rhs(geometry, transform, fv_geometry, run_config)
 
-    state = load_initial_state(BOUT_INP, raw_grid, run_config)
+    state = load_initial_state(BOUT_INP, raw_grid, run_config, geometry)
     dstate = rhs(0.0, state, None)
 
     mxg = raw_grid.mxg

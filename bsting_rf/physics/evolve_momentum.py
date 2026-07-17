@@ -34,7 +34,7 @@ import jax.numpy as jnp
 
 from bsting_rf.fci.transform import FCITransform, ydown, yup
 from bsting_rf.grid.geometry import Geometry
-from bsting_rf.operators.parallel import div_par_fvv, grad_par
+from bsting_rf.operators.parallel import div_par_fvv, div_par_single, grad_par
 
 
 def evolve_momentum(
@@ -47,6 +47,7 @@ def evolve_momentum(
     wave_speed: jnp.ndarray | None = None,
     momentum_source: jnp.ndarray | float = 0.0,
     density_floor: float = 1e-5,
+    isMMS: bool = False,
     Nlim_up_bndry: jnp.ndarray | None = None,
     Nlim_down_bndry: jnp.ndarray | None = None,
     V_up_bndry: jnp.ndarray | None = None,
@@ -97,11 +98,32 @@ def evolve_momentum(
         P_down = jnp.where(transform.backward.is_boundary, P_down_bndry, P_down)
 
     Bxy_up, Bxy_down = yup(geometry.Bxy, transform), ydown(geometry.Bxy, transform)
+    pressure_force = grad_par(P_up, P_down, geometry.dy, geometry.g_22)
+
+    if isMMS:
+        # Real evolve_momentum.cxx: `if (isMMS) { Field3D NVV = NV * V;
+        # ddt(NV) -= Div_par(NVV); }` -- the plain, single-argument
+        # Coordinates::Div_par (operators/parallel.py::div_par_single), not
+        # the two-arg advective form. Swaps out FV::Div_par_fvv's
+        # flux-limiter/numerical-dissipation terms (not smooth enough for
+        # clean MMS convergence order) for the exact analytic divergence of
+        # NV*V. No separate AA factor here: NV already carries it
+        # (NV = AA*N*V), unlike the else branch's `AA * Div_par_fvv(Nlim,
+        # V, ...)` which multiplies N (not NV) by V.
+        NVV = NV * V
+        NVV_up, NVV_down = yup(NVV, transform), ydown(NVV, transform)
+        if geometry.g_22_up is not None:
+            J_up, J_down = geometry.J_up, geometry.J_down
+            g22_up, g22_down = geometry.g_22_up, geometry.g_22_down
+        else:
+            J_up, J_down = yup(geometry.J, transform), ydown(geometry.J, transform)
+            g22_up, g22_down = yup(geometry.g_22, transform), ydown(geometry.g_22, transform)
+        advection_div = div_par_single(NVV_up, NVV_down, J_up, J_down, g22_up, g22_down, geometry.dy, geometry.J)
+        return -advection_div - pressure_force + momentum_source + NV_err
 
     advection = div_par_fvv(
         Nlim, Nlim_up, Nlim_down, V, V_up, V_down, wave_speed,
         geometry.Bxy, Bxy_up, Bxy_down, geometry.dy, geometry.g_22,
     )
-    pressure_force = grad_par(P_up, P_down, geometry.dy, geometry.g_22)
 
     return -AA * advection - pressure_force + momentum_source + NV_err

@@ -92,7 +92,7 @@ def written_run(tmp_path_factory):
 def test_xhermes_opens_the_written_run(written_run):
     out_dir, raw_grid, run_config, _ = written_run
 
-    ds = xhermes.open(str(out_dir / "data"))
+    ds = xhermes.open(str(out_dir))
 
     assert set(ds.attrs["metadata"]["species"]) == set(run_config.species)
     for sp in run_config.species_config:
@@ -113,7 +113,7 @@ def test_xhermes_opens_the_written_run(written_run):
 def test_written_values_round_trip_exactly(written_run):
     out_dir, raw_grid, run_config, trajectory = written_run
 
-    ds = xhermes.open(str(out_dir / "data"), unnormalise=False)
+    ds = xhermes.open(str(out_dir), unnormalise=False)
     mxg = raw_grid.mxg
     interior_x = slice(mxg, raw_grid.nx - mxg)
 
@@ -159,7 +159,7 @@ def test_written_values_round_trip_exactly(written_run):
 def test_unnormalise_produces_physical_units(written_run):
     out_dir, raw_grid, run_config, trajectory = written_run
 
-    ds = xhermes.open(str(out_dir / "data"), unnormalise=True)
+    ds = xhermes.open(str(out_dir), unnormalise=True)
     h_plus = next(sp for sp in run_config.species_config if sp.name == "h+")
     mxg = raw_grid.mxg
     interior_x = slice(mxg, raw_grid.nx - mxg)

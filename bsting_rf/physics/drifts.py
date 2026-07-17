@@ -94,10 +94,33 @@ def exb_advection_term(
 
 
 def exb_parallel_force(
-    charge: float, N: jnp.ndarray, phi: jnp.ndarray, transform: FCITransform, geometry: Geometry,
+    charge: float,
+    N: jnp.ndarray,
+    phi: jnp.ndarray,
+    transform: FCITransform,
+    geometry: Geometry,
+    phi_up: jnp.ndarray | None = None,
+    phi_down: jnp.ndarray | None = None,
 ) -> jnp.ndarray:
     """``-charge * N * Grad_par(phi)`` -- evolve_momentum.cxx's parallel
     electric field force, additive into the same momentum_source
-    accumulator as ``exb_advection_term``."""
-    phi_up, phi_down = yup(phi, transform), ydown(phi, transform)
+    accumulator as ``exb_advection_term``.
+
+    ``phi_up``/``phi_down`` (optional): pass these to override phi's own
+    plain FCI same-direction interpolation at sheath-boundary points (task
+    #135) -- real hermes-3 writes ``sheath_boundary_parallel.cxx``'s own
+    boundary-corrected phi back into ``state["fields"]["phi"]``, and since
+    ``EvolveMomentum::finally()`` (where this term lives) always runs
+    strictly after every component's ``transform()`` (including sheath_
+    boundary_parallel's), it always sees the corrected value there, not
+    the raw invalid (field-line-left-domain) FCI interpolation. See
+    ``physics/sheath_boundary_parallel.py::free_boundary_phi_guard`` and
+    ``physics/rhs.py``'s own module docstring for the caller-side wiring.
+    Defaults to the plain ``yup``/``ydown`` when not given (e.g. no
+    sheath_boundary_parallel component, or a prescribed non-vorticity
+    phi)."""
+    if phi_up is None:
+        phi_up = yup(phi, transform)
+    if phi_down is None:
+        phi_down = ydown(phi, transform)
     return -charge * N * grad_par(phi_up, phi_down, geometry.dy, geometry.g_22)

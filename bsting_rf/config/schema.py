@@ -12,6 +12,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import jax.numpy as jnp
+
 from bsting_rf.config.normalization import Normalization
 from bsting_rf.physics.boundary_x import XBoundaryCondition
 
@@ -97,6 +99,23 @@ class SolverConfig:
     rtol: float = 1e-5
     atol: float = 1e-8
     max_steps: int = 100_000
+    # Method of Manufactured Solutions (real BOUT-dev's Solver::mms/
+    # mms_initialise, solver.cxx -- see PARITY.md's 2026-07-16 MMS-harness
+    # entry for the full research writeup). ``mms=True`` alone only means
+    # "this is an MMS run" for bsting_rf's own purposes (which fields get a
+    # solution=-based error diagnostic in the test harness); unlike real
+    # BOUT-dev, it does NOT itself change how source= is applied -- see
+    # SpeciesConfig.density_solution's docstring for why bsting_rf's
+    # single-add source architecture needs no separate "add_mms_sources"
+    # step. ``mms_initialise`` (defaults to ``mms``, matching the real C++
+    # default) makes config/loader.py::load_initial_state seed each field
+    # from its solution= expression at t=0 instead of function=.
+    mms: bool = False
+    mms_initialise: bool | None = None  # None -> defaults to `mms`, see above
+
+    def __post_init__(self):
+        if self.mms_initialise is None:
+            object.__setattr__(self, "mms_initialise", self.mms)
 
 
 @dataclass(frozen=True)
@@ -180,6 +199,90 @@ class SpeciesConfig:
     kappa_coefficient: float | None = None
     dissipative: bool = False
     density_floor: float = 1e-5
+
+    # Prescribed particle/pressure source (real hermes-3's `[N{name}]
+    # source=`/`[P{name}] source=`, evolve_density.cxx:126-132/evolve_
+    # pressure.cxx:135-142) -- a genuine external physics input (e.g. gas
+    # fueling, heating), not a solver-tuning knob, so it's NOT one of the
+    # things this port is entitled to silently drop. Normalized by the
+    # loader (config/loader.py::_build_species_config) via Nnorm*Omega_ci
+    # (density) / QE*Nnorm*Tnorm*Omega_ci (pressure) -- the same source_
+    # normalisation the real C++ divides by -- then added as the seed
+    # value of working[name]["density_source"]/["pressure_source"] in
+    # physics/rhs.py::_build_working_species, so every other physics term's
+    # own contribution still adds on top of it exactly as before. `None`
+    # (default) means no prescribed source, matching real hermes-3's own
+    # `source = 0.0` default when the key is absent.
+    density_source: float | None = None
+    pressure_source: float | None = None
+    # ``[NV{name}] source=`` -- unlike density_source/pressure_source above,
+    # real evolve_momentum.cxx has NO source= concept at all in normal
+    # physics mode (confirmed from source; _SOURCE_NORM deliberately has no
+    # "NV" entry for exactly this reason). The only mechanism that ever
+    # applies this key is real BOUT-dev's MMS-only ``Solver::
+    # add_mms_sources`` (see this class's own MMS docstring below) -- so
+    # config/loader.py only populates this when the species has
+    # ``mms=true``, and always RAW (no normalization exists to undo, unlike
+    # density_source/pressure_source's real-physics case).
+    momentum_source: float | None = None
+
+    # MMS support (real hermes-3's ``[N{name}]``/``[P{name}]``/
+    # ``[NV{name}]`` ``solution=``/``disable_ddt=``, and evolve_momentum.cxx's
+    # ``[NV{name}] isMMS=`` -- see SolverConfig.mms's docstring and
+    # PARITY.md's 2026-07-16 entry). ``*_solution`` is the exact manufactured
+    # solution field (same units/normalization as the state variable itself,
+    # evaluated the same way ``function=`` is -- no extra source_norm
+    # scaling), used by config/loader.py::load_initial_state when
+    # ``RunConfig.solver.mms_initialise`` is set, and by the MMS test
+    # harness to compute ``E_<field> = state - solution`` for the
+    # convergence-order check. Real BOUT-dev re-evaluates ``solution=`` at
+    # the live simulation time on every dump (Solver::calculate_mms_error);
+    # every real hermes-3 FCI/stellarator MMS test's own ``solution=``
+    # expression is static in space only (confirmed by grepping every
+    # ``tests/integrated/*-fci`` BOUT.inp for a bare ``t`` token -- none
+    # found), so a single field evaluated once at load time (t=0) is exact,
+    # not an approximation, for every test this project actually runs.
+    #
+    # ``*_disable_ddt`` zeroes that field's own ddt at the very end of
+    # rhs.py's per-species finalize (evolve_density.cxx/evolve_pressure.cxx/
+    # evolve_momentum.cxx all do exactly this, unconditionally, right before
+    # returning -- not a "freeze at solution=" mechanism, just "this
+    # component's physics doesn't drive this field"; net ddt is whatever
+    # density_source/pressure_source ends up being from source=, which is
+    # `0` in every disable_ddt=true field this project's tests use).
+    #
+    # Real hermes-3's species-level ``mms=`` (evolve_density.cxx/evolve_
+    # pressure.cxx/evolve_tracedensity.cxx: `if (isMMS) final_source = 0.0;`)
+    # zeroes those components' own normalized-and-added copy of source= so
+    # only BOUT-dev's Solver::add_mms_sources (solver.cxx:1562-1579) --
+    # which adds source= completely RAW, with NO source_normalisation
+    # division -- ends up applying it. bsting_rf has no second addition
+    # (density_source/pressure_source are seeded from source= exactly once,
+    # config/loader.py::_build_species_config), but the raw-vs-normalized
+    # DISTINCTION is still physically real and must be reproduced: an MMS
+    # species' source= is stored UNNORMALIZED (see loader.py's
+    # is_species_mms logic) rather than divided by Nnorm*Omega_ci/
+    # QE*Nnorm*Tnorm*Omega_ci like a real physical source= is. (Correction,
+    # task #149, 2026-07-16: an earlier version of this comment claimed the
+    # flag was a pure double-add guard and thus a structural no-op here --
+    # wrong; dividing 1D-density-fci's real source=2.2847e-5*cos(y) by
+    # Nnorm*Omega_ci~1e26 silently produced a ~1e-31 phantom source and a
+    # 0% MMS convergence order until this was caught.)
+    #
+    # ``momentum_mms`` (real key: ``[NV{name}] isMMS=true``) is a genuinely
+    # different mechanism -- it swaps evolve_momentum's advection
+    # discretization from the flux-limited/dissipative ``FV::Div_par_fvv``
+    # to the plain analytic ``Div_par(NV*V)`` (BOUT-dev's single-argument
+    # ``Coordinates::Div_par``, i.e. operators/parallel.py::div_par_single)
+    # -- the limiter/dissipation terms aren't smooth enough for clean MMS
+    # convergence order. See physics/evolve_momentum.py.
+    density_solution: jnp.ndarray | None = None
+    pressure_solution: jnp.ndarray | None = None
+    momentum_solution: jnp.ndarray | None = None
+    density_disable_ddt: bool = False
+    pressure_disable_ddt: bool = False
+    momentum_disable_ddt: bool = False
+    momentum_mms: bool = False
 
     # X-direction (radial/plasma-edge) boundary conditions on this species'
     # own evolved fields -- see physics/boundary_x.py. Each is

@@ -18,15 +18,21 @@ etc.) ever sees them. ``physics/rhs.py::build_rhs`` replicates this by
 calling ``apply_x_boundary`` on each species' density/momentum/pressure at
 the very start of its own ``rhs()``, before ``_build_working_species``.
 
-Scope: only the two boundary operators every real FCI/stellarator example
-in hermes-3 actually uses (confirmed by grepping every ``examples/{fci,
-stellarator}/*/BOUT.inp``):
+Scope: the boundary operators every real FCI/stellarator example in
+hermes-3 actually uses (confirmed by grepping every ``examples/{fci,
+stellarator}/*/BOUT.inp``), plus ``free_o2`` (found needed by hermes-3's
+own ``tests/integrated/2D-vorticity-inversion-fci``, task #151,
+2026-07-16):
 
 - ``dirichlet``/``dirichlet_o2`` -- these are literal synonyms in
   hermes-3's own ``boundary_factory.cxx`` (``add(new BoundaryDirichlet(),
   "dirichlet_o2")``), both ``BoundaryDirichlet``.
 - ``neumann``/``neumann_o2``/``neumann_O2`` -- likewise all synonyms for
   ``BoundaryNeumann``.
+- ``free_o2`` (``BoundaryFree_O2``): pure 2nd-order extrapolation from the
+  interior, no boundary value at all -- ``f[guard] = 2*f[interior_1] -
+  f[interior_2]``, applied sequentially outward (each guard cell uses the
+  previously-set one), see ``_apply_free_o2_inner``/``_outer``.
 
 Both are transcribed here from ``BoundaryDirichlet::apply``/
 ``BoundaryNeumann::apply``'s ``CELL_CENTRE`` (non-staggered) branch --
@@ -58,8 +64,8 @@ import jax.numpy as jnp
 
 @dataclass(frozen=True)
 class XBoundaryCondition:
-    kind: str = "dirichlet"  # "dirichlet" | "neumann"
-    value: float = 0.0
+    kind: str = "dirichlet"  # "dirichlet" | "neumann" | "free_o2"
+    value: float = 0.0  # unused (and meaningless) for "free_o2"
 
 
 def _apply_dirichlet_inner(f: jnp.ndarray, mxg: int, val: float) -> jnp.ndarray:
@@ -94,6 +100,72 @@ def _apply_neumann_outer(f: jnp.ndarray, dx: jnp.ndarray, mxg: int, val: float) 
     return f
 
 
+def _apply_free_o2_inner(f: jnp.ndarray, mxg: int) -> jnp.ndarray:
+    # BoundaryFree_O2::apply, CELL_CENTRE, bx=-1: f[xi] = 2*f[xi+1] -
+    # f[xi+2], applied sequentially outward from the interior (i=0 then
+    # i=1, each using the PREVIOUS iteration's just-set guard value) --
+    # found 2026-07-16 while porting 2D-vorticity-inversion-fci (task
+    # #151). Closed form for mxg=2: f[mxg-1] = 2*f[mxg] - f[mxg+1];
+    # f[mxg-2] = 2*f[mxg-1] - f[mxg] = 3*f[mxg] - 2*f[mxg+1] (substituting
+    # the just-computed f[mxg-1]). Pure 2nd-order extrapolation, no
+    # boundary VALUE at all -- unlike dirichlet/neumann.
+    new_mxg_minus_1 = 2.0 * f[mxg] - f[mxg + 1]
+    f = f.at[mxg - 1].set(new_mxg_minus_1)
+    f = f.at[mxg - 2].set(2.0 * new_mxg_minus_1 - f[mxg])
+    return f
+
+
+def _apply_free_o2_outer(f: jnp.ndarray, mxg: int) -> jnp.ndarray:
+    nx = f.shape[0]
+    # bx=+1: f[xi] = 2*f[xi-1] - f[xi-2], same sequential/cascading pattern.
+    new_nx_minus_mxg = 2.0 * f[nx - mxg - 1] - f[nx - mxg - 2]
+    f = f.at[nx - mxg].set(new_nx_minus_mxg)
+    f = f.at[nx - mxg + 1].set(2.0 * new_nx_minus_mxg - f[nx - mxg - 1])
+    return f
+
+
+def apply_x_boundary_to_ddt(
+    ddt_f: jnp.ndarray,
+    dx: jnp.ndarray,
+    mxg: int,
+    inner: XBoundaryCondition,
+    outer: XBoundaryCondition,
+) -> jnp.ndarray:
+    """The other half of replicating BOUT++'s guard-cell handling: real
+    BOUT++ never independently time-integrates a guard cell at all -- the
+    ``Solver`` excludes them from its own state vector entirely, and
+    ``applyBoundary()`` recomputes them fresh from the *current* interior
+    values every time a field is unpacked (i.e. on every single ``rhs()``
+    evaluation, not just at save points). bsting_rf's design instead makes
+    the whole ``(nx, ny, nz)`` array -- guard cells included -- part of
+    what diffrax integrates, so without this, a guard cell's saved value
+    just drifts under whatever raw ``ddt`` the transport operators happen
+    to produce there, which is neither the boundary-condition value nor
+    physically meaningful (found 2026-07-16 from a user's own plot
+    comparison against real BSTING).
+
+    Fix: differentiate ``apply_x_boundary``'s own guard-cell formulas with
+    respect to time. Every one of them is a *linear, time-invariant-value*
+    function of the interior state (the boundary ``value`` is a constant
+    from BOUT.inp, and ``dx`` is static geometry) -- e.g. dirichlet's
+    ``f[mxg-1] = 2*val - f[mxg]`` differentiates to ``ddt[mxg-1] =
+    -ddt[mxg]``; neumann's ``f[mxg-1] = f[mxg] + delta*val`` differentiates
+    to ``ddt[mxg-1] = ddt[mxg]``. This is *exactly* ``apply_x_boundary``
+    itself, called on the ``ddt`` array with the boundary value forced to
+    zero (a constant's own time-derivative). Given a state that starts
+    boundary-condition-consistent (``load_initial_state`` now applies
+    ``apply_x_boundary`` to the initial condition -- see ``config/
+    loader.py``), integrating this differentiated-constraint ``ddt``
+    keeps it exactly consistent for all ``t`` (the standard index-reduction
+    technique for enforcing a linear algebraic constraint on part of an ODE
+    state) -- not merely an output-time patch, the actual integrated
+    trajectory's guard cells stay correct at every intermediate adaptive
+    sub-step too."""
+    zero_inner = XBoundaryCondition(kind=inner.kind, value=0.0)
+    zero_outer = XBoundaryCondition(kind=outer.kind, value=0.0)
+    return apply_x_boundary(ddt_f, dx, mxg, zero_inner, zero_outer)
+
+
 def apply_x_boundary(
     f: jnp.ndarray,
     dx: jnp.ndarray,
@@ -115,6 +187,8 @@ def apply_x_boundary(
         f = _apply_dirichlet_inner(f, mxg, inner.value)
     elif inner.kind == "neumann":
         f = _apply_neumann_inner(f, dx, mxg, inner.value)
+    elif inner.kind == "free_o2":
+        f = _apply_free_o2_inner(f, mxg)
     else:
         raise ValueError(f"unsupported x boundary kind: {inner.kind!r}")
 
@@ -122,6 +196,8 @@ def apply_x_boundary(
         f = _apply_dirichlet_outer(f, mxg, outer.value)
     elif outer.kind == "neumann":
         f = _apply_neumann_outer(f, dx, mxg, outer.value)
+    elif outer.kind == "free_o2":
+        f = _apply_free_o2_outer(f, mxg)
     else:
         raise ValueError(f"unsupported x boundary kind: {outer.kind!r}")
 
