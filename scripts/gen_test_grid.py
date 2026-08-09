@@ -1,7 +1,7 @@
-"""Generate a small FCI test grid via Zoidberg, for use as a bsting_rf fixture.
+"""Generate a small FCI test grid via Zoidberg, for use as a bsting_lite fixture.
 
 Thin wrapper around zoidberg.utils.generate_grid's CLI -- invokes Zoidberg as
-a library, writes output only under bsting_rf/tests/fixtures/, never into the
+a library, writes output only under bsting_lite/tests/fixtures/, never into the
 zoidberg checkout itself (see the plan's scope constraint).
 
 Requires a vacuum + finite-beta MGRID pair and a vessel boundary file, e.g.
@@ -42,13 +42,13 @@ def main() -> None:
     parser.add_argument("--nx", type=int, default=8)
     parser.add_argument("--ny", type=int, default=8)
     parser.add_argument("--nz", type=int, default=8)
-    parser.add_argument("--out", required=True, help="Destination path under bsting_rf/")
+    parser.add_argument("--out", required=True, help="Destination path under bsting_lite/")
     args = parser.parse_args()
 
     out_path = Path(args.out).resolve()
-    bsting_rf_root = Path(__file__).resolve().parent.parent
-    if bsting_rf_root not in out_path.parents:
-        sys.exit(f"Refusing to write outside bsting_rf/: {out_path}")
+    bsting_lite_root = Path(__file__).resolve().parent.parent
+    if bsting_lite_root not in out_path.parents:
+        sys.exit(f"Refusing to write outside bsting_lite/: {out_path}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     # generate_grid.py writes next to the vessel file with a fixed name, so
