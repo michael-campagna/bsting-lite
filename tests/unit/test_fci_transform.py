@@ -12,8 +12,8 @@ parallel-boundary condition is a field line leaving the domain in x.
 
 import numpy as np
 
-from bsting_rf.fci.transform import build_fci_transform, ydown, yup
-from bsting_rf.grid.gridfile import RawGrid
+from bsting_lite.fci.transform import build_fci_transform, ydown, yup
+from bsting_lite.grid.gridfile import RawGrid
 
 
 def _make_raw_grid(nx, ny, nz, mxg, forward_xt_prime, forward_zt_prime,

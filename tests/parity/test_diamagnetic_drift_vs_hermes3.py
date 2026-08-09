@@ -1,8 +1,8 @@
-"""Tier-2/3 parity check: bsting_rf's diamagnetic drift
+"""Tier-2/3 parity check: bsting_lite's diamagnetic drift
 (physics/drifts.py::diamagnetic_drift_sources, an Arakawa-bracket density/
 momentum/energy_source correction) against a real, compiled hermes-3 run
 using ``diamagnetic_drift_fci`` -- the FCI-specific variant (selected since
-every bsting_rf grid is FCI; the non-FCI ``diamagnetic_drift`` uses a
+every bsting_lite grid is FCI; the non-FCI ``diamagnetic_drift`` uses a
 different, tokamak-only formula).
 
 Isolation strategy matches anomalous_diffusion_3d_ny16: h+'s own Nh+/NVh+/
@@ -25,16 +25,16 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.physics.drifts import diamagnetic_drift_sources
-from bsting_rf.physics.evolve_density import evolve_density
-from bsting_rf.physics.evolve_momentum import evolve_momentum
-from bsting_rf.physics.evolve_pressure import evolve_pressure
-from bsting_rf.operators.finite_volume import build_fv_geometry
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.physics.drifts import diamagnetic_drift_sources
+from bsting_lite.physics.evolve_density import evolve_density
+from bsting_lite.physics.evolve_momentum import evolve_momentum
+from bsting_lite.physics.evolve_pressure import evolve_pressure
+from bsting_lite.operators.finite_volume import build_fv_geometry
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "diamagnetic_drift_ny16"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"

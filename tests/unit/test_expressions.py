@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from bsting_rf.config.expressions import ExpressionError, EvalContext, evaluate, parse_expression
+from bsting_lite.config.expressions import ExpressionError, EvalContext, evaluate, parse_expression
 
 CTX = EvalContext(x=0.0, y=0.0, z=0.0, t=0.0, resolve=None)
 

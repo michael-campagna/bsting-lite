@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's CROSS-isotope hydrogen charge
+"""Tier-2/3 parity check: bsting_lite's CROSS-isotope hydrogen charge
 exchange (physics/hydrogen_charge_exchange.py::
 hydrogen_charge_exchange_cross_isotope, wired into physics/rhs.py via
 config.include_charge_exchange_cross_isotope) against a real, compiled
@@ -44,16 +44,16 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.boundary_x import XBoundaryCondition
-from bsting_rf.physics.hydrogen_charge_exchange import hydrogen_charge_exchange_cross_isotope
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.boundary_x import XBoundaryCondition
+from bsting_lite.physics.hydrogen_charge_exchange import hydrogen_charge_exchange_cross_isotope
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "hydrogen_charge_exchange_cross_isotope_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -73,7 +73,7 @@ def _species_state(dmp_file, name):
 
 
 def _velocity(dmp_file, name, AA):
-    # bsting_rf's own convention (physics/rhs.py::_build_working_species):
+    # bsting_lite's own convention (physics/rhs.py::_build_working_species):
     # NV is mass-weighted momentum density, V = NV / (AA * N) -- matters
     # here since d/d+ have AA=2.0, unlike every other existing parity test
     # in this project (all AA=1.0 species, where this division is a no-op).

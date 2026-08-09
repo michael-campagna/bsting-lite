@@ -2,10 +2,10 @@
 
 import pytest
 
-from bsting_rf.config.expressions import evaluate, parse_expression
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.parser import parse_bout_inp
-from bsting_rf.config.resolve import ResolutionError, make_resolver
+from bsting_lite.config.expressions import evaluate, parse_expression
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.parser import parse_bout_inp
+from bsting_lite.config.resolve import ResolutionError, make_resolver
 
 INP = """
 [hermes]
@@ -46,7 +46,7 @@ def test_bare_same_section_reference():
 
 
 def test_bare_parent_walkup_reference():
-    from bsting_rf.config.expressions import EvalContext
+    from bsting_lite.config.expressions import EvalContext
 
     parsed = {"a": {"b": {"c": {}}}, "shared": 5.0}
     resolve = make_resolver(parsed, ["a", "b", "c"])

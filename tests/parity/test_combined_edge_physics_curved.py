@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: the first-ever combined validation of bsting_rf's
+"""Tier-2/3 parity check: the first-ever combined validation of bsting_lite's
 "edge/divertor-style" physics set against a real, compiled hermes-3 run --
 per task list item #1 from the 2026-07-09 "what are we missing" review.
 
@@ -27,7 +27,7 @@ incompatibility audit (2026-07-09) for why this component order (``h+, e,
 h, collisions, vorticity, sheath_boundary_parallel, diamagnetic_drift_fci,
 recycling_fci, reactions``) is safe.
 
-Getting here also required real, non-throwaway work in bsting_rf itself:
+Getting here also required real, non-throwaway work in bsting_lite itself:
 ``physics/neutral_mixed.py::neutral_mixed()`` existed but was never wired
 into ``physics/rhs.py::build_rhs`` -- every earlier neutral_mixed
 validation ran it standalone. Wired in via a new ``SpeciesConfig.
@@ -39,16 +39,16 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.boundary_x import XBoundaryCondition
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.boundary_x import XBoundaryCondition
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "combined_edge_physics_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"

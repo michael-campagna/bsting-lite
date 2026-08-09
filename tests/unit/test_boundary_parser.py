@@ -2,7 +2,7 @@
 
 import pytest
 
-from bsting_rf.config.boundary_parser import BoundaryParseError, parse_boundary_condition
+from bsting_lite.config.boundary_parser import BoundaryParseError, parse_boundary_condition
 
 
 def test_bare_neumann_defaults_zero():

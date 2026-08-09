@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's quasineutral/zero_current closures
+"""Tier-2/3 parity check: bsting_lite's quasineutral/zero_current closures
 against the real, compiled hermes-3 binary.
 
 Both are purely algebraic (Component::transform, not finally/ddt) -- no MMS,
@@ -13,9 +13,9 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.physics.quasineutral import quasineutral_density
-from bsting_rf.physics.zero_current import zero_current_velocity
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.physics.quasineutral import quasineutral_density
+from bsting_lite.physics.zero_current import zero_current_velocity
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "electron_closures_ny16"
 DMP_FILE = RUN_DIR / "data" / "BOUT.dmp.0.nc"

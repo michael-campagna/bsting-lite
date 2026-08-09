@@ -5,13 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from bsting_rf.config.components import (
+from bsting_lite.config.components import (
     IncompatibleComponentsError,
     check_compatibility,
     classify_reaction_component,
 )
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig
 
 
 def test_classify_ionisation():

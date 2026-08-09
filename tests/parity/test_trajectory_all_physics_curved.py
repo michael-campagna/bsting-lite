@@ -8,17 +8,17 @@ Two genuinely different checks, per the user's explicit request to do both:
 
 1. ``test_rhs_matches_hermes3_at_each_snapshot``: at each of hermes-3's own
    real evolved snapshots (t_index=0,1,2), feed hermes-3's dumped state
-   into bsting_rf's rhs() and compare ddt(N/NV/P/Vort) against hermes-3's
+   into bsting_lite's rhs() and compare ddt(N/NV/P/Vort) against hermes-3's
    own ddt() diagnostics at that same snapshot. This isolates RHS
    correctness from integrator differences -- since it never touches
-   bsting_rf's own integrator, it CAN be (and is) held to genuine machine
+   bsting_lite's own integrator, it CAN be (and is) held to genuine machine
    precision, same as every earlier RHS-only parity test, and specifically
    checks the RHS stays correct as the state evolves away from the initial
    condition (different regime, accumulated asymmetry, etc.), not just at
    t=0.
 
 2. ``test_integrated_trajectory_tracks_hermes3``: starting from hermes-3's
-   own t=0 state, integrate forward with bsting_rf's own diffrax
+   own t=0 state, integrate forward with bsting_lite's own diffrax
    integrator (Kvaerno5, adaptive) to real times t=0.001 and t=0.002, and
    compare the resulting N/NV/P/Vort against hermes-3's dumped state at
    those same times. This tests the integrator+RHS combination together.
@@ -44,16 +44,16 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.boundary_x import XBoundaryCondition
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.boundary_x import XBoundaryCondition
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "trajectory_all_physics_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -175,7 +175,7 @@ def test_rhs_matches_hermes3_at_each_snapshot():
 
 
 def test_integrated_trajectory_tracks_hermes3():
-    """Check 2: bsting_rf's own diffrax-integrated trajectory vs hermes-3's
+    """Check 2: bsting_lite's own diffrax-integrated trajectory vs hermes-3's
     dumped state at t=0.001 and t=0.002, starting from hermes-3's own t=0
     state. Reports (prints) the actual achieved closeness rather than
     asserting machine precision -- see module docstring for why exact
@@ -187,7 +187,7 @@ def test_integrated_trajectory_tracks_hermes3():
 
     import diffrax
 
-    from bsting_rf.integrate.diffrax_backend import integrate
+    from bsting_lite.integrate.diffrax_backend import integrate
 
     _, _, _, rhs, mask = _setup()
 
@@ -227,7 +227,7 @@ def test_integrated_trajectory_tracks_hermes3():
                 rel_scale = np.maximum(np.abs(hermes3)[mask], 1e-8)
                 rel = diff / rel_scale
                 print(f"  t={t_target} {name}.{field}: max abs={diff.max():.3e} max rel={rel.max():.3e}")
-                assert np.isfinite(diff).all(), f"t={t_target} {name}.{field}: NaN/inf in bsting_rf trajectory"
+                assert np.isfinite(diff).all(), f"t={t_target} {name}.{field}: NaN/inf in bsting_lite trajectory"
                 assert diff.max() < 1.0, (
                     f"t={t_target} {name}.{field}: max abs diff {diff.max():.3e} -- trajectory has "
                     "diverged by an O(1) amount, not just accumulated integrator-difference error"
@@ -237,5 +237,5 @@ def test_integrated_trajectory_tracks_hermes3():
         vort_hermes3 = get_field(DMP_FILE, "Vort", t_index=t_index)
         diff = np.abs(vort_mine - vort_hermes3)[mask]
         print(f"  t={t_target} vorticity: max abs={diff.max():.3e}")
-        assert np.isfinite(diff).all(), f"t={t_target} vorticity: NaN/inf in bsting_rf trajectory"
+        assert np.isfinite(diff).all(), f"t={t_target} vorticity: NaN/inf in bsting_lite trajectory"
         assert diff.max() < 1.0, f"t={t_target} vorticity: max abs diff {diff.max():.3e} -- diverged"

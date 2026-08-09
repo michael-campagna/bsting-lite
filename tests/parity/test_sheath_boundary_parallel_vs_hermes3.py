@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's sheath_boundary_parallel against the
+"""Tier-2/3 parity check: bsting_lite's sheath_boundary_parallel against the
 real, compiled hermes-3 binary.
 
 Supersedes the inconclusive first attempt recorded in
@@ -45,13 +45,13 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.fci.transform import build_fci_transform, ydown, yup
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.physics.evolve_momentum import evolve_momentum
-from bsting_rf.physics.sheath_boundary_parallel import ion_boundary_values
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.fci.transform import build_fci_transform, ydown, yup
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.physics.evolve_momentum import evolve_momentum
+from bsting_lite.physics.sheath_boundary_parallel import ion_boundary_values
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "sheath_boundary_parallel_ny32_v2"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"
@@ -134,7 +134,7 @@ def test_sheath_boundary_matches_hermes3_via_evolve_momentum():
     # disproving the claim. The real explanation: hermes-3's own dumped
     # V.yup() was identical to V at every point sampled along a y-column,
     # even on this straight/untwisted slab grid where the correct yup()
-    # value is V shifted to y+1 (bsting_rf's own yup(V) correctly reproduces
+    # value is V shifted to y+1 (bsting_lite's own yup(V) correctly reproduces
     # that shift bit-for-bit at every point checked). So whatever
     # parallel-slice cache V.yup() reads at outputVars()-time has already
     # reverted to BOUT++'s Field3D trivial self-fallback -- it simply isn't
@@ -147,7 +147,7 @@ def test_sheath_boundary_matches_hermes3_via_evolve_momentum():
     # NV_up/(AA*Nlim_up) matching ion_viscosity's category-8 fix -- zero
     # effect here, and it regressed a *different* curved-grid test
     # elsewhere, so reverted -- see evolve_momentum.py's own note). Not a
-    # bsting_rf-fixable discrepancy. See PRECISION_AUDIT.md category 5 for
+    # bsting_lite-fixable discrepancy. See PRECISION_AUDIT.md category 5 for
     # the full writeup.
     assert diff[boundary_here].max() < 1e-13, (
         f"max abs diff at boundary points {diff[boundary_here].max():.3e} (tolerance 1e-13)"

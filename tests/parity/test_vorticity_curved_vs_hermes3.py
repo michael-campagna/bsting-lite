@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's vorticity component
+"""Tier-2/3 parity check: bsting_lite's vorticity component
 (physics/vorticity.py, wired into physics/rhs.py via
 ``config.include_vorticity``) on a REAL curved, non-orthogonal FCI grid
 (fci-example-1's W7-X grid) -- test_vorticity_vs_hermes3.py only exercised
@@ -20,22 +20,22 @@ fine at full amplitude; adding x broke it; smaller x-amplitude alone was
 fine; the full x+y+z combination needed a stronger preconditioner
 regardless of amplitude). ``pctype = ilu`` converges cleanly with the
 exact same physics/tolerances/amplitude as vorticity_ny16 -- a solver
-robustness issue, not a sign of an ill-posed problem or a bsting_rf bug.
+robustness issue, not a sign of an ill-posed problem or a bsting_lite bug.
 """
 
 from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.boundary_x import XBoundaryCondition
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.boundary_x import XBoundaryCondition
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "vorticity_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"

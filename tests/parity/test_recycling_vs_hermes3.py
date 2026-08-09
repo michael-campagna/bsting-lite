@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's target (parallel/y-boundary)
+"""Tier-2/3 parity check: bsting_lite's target (parallel/y-boundary)
 recycling (physics/recycling.py, wired into physics/rhs.py via
 config.include_target_recycling) against a real, compiled hermes-3 run.
 
@@ -22,16 +22,16 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform, ydown, yup
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.recycling import target_recycling_source
-from bsting_rf.physics.rhs import build_rhs
-from bsting_rf.physics.sheath_boundary_parallel import ion_boundary_values
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform, ydown, yup
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.recycling import target_recycling_source
+from bsting_lite.physics.rhs import build_rhs
+from bsting_lite.physics.sheath_boundary_parallel import ion_boundary_values
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "recycling_target_ny32"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"
@@ -124,7 +124,7 @@ def test_rhs_matches_hermes3_combined():
     to exactly 0.0 for a disable_ddt species (confirmed from source,
     *after* the real physics computation) -- so hermes-3's own dumped
     ddt(Nh)/ddt(Ph) is a solver-level override, not the real recycling-
-    inclusive derivative bsting_rf (which has no disable_ddt concept)
+    inclusive derivative bsting_lite (which has no disable_ddt concept)
     correctly returns. The per-channel test above already validates the
     recycling formula itself exactly; this test only checks it composes
     correctly with sheath_boundary_parallel in the same rhs() call.

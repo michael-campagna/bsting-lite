@@ -1,5 +1,5 @@
 """Runs hermes-3's real ``tests/integrated/1D-momentum-fci`` MMS convergence
-check through bsting_rf. Unlike ``1D-density-fci``/``1D-pressure-fci``, the
+check through bsting_lite. Unlike ``1D-density-fci``/``1D-pressure-fci``, the
 tested field is ``NVh+`` with ``isMMS=true`` set -- exercises
 ``physics/evolve_momentum.py``'s discretization swap (plain analytic
 ``Div_par(NV*V)`` instead of the flux-limited ``FV::Div_par_fvv``, see

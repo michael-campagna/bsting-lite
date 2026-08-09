@@ -1,5 +1,5 @@
 """Runs hermes-3's real ``tests/integrated/1D-ion-viscosity-fci`` MMS
-convergence check through bsting_rf. h+ species + ``collisions`` +
+convergence check through bsting_lite. h+ species + ``collisions`` +
 ``ion_viscosity``, all three of N/P/NV evolve simultaneously (like
 1D-fluid-fci) -- exercises ``physics/ion_viscosity.py`` for the first time
 under MMS.

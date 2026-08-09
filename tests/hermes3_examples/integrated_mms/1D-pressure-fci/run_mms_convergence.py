@@ -1,5 +1,5 @@
 """Runs hermes-3's real ``tests/integrated/1D-pressure-fci`` MMS convergence
-check through bsting_rf -- same BOUT.inp (copied verbatim), same nout/
+check through bsting_lite -- same BOUT.inp (copied verbatim), same nout/
 timestep override, same grid resolutions and pass/fail threshold as the
 real ``runtest`` script. Structurally identical to ``1D-density-fci``
 (same h+ species, same disable_ddt/solution= pattern) except the tested

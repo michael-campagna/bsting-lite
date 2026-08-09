@@ -15,10 +15,10 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.coordinates import build_xyz_arrays
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
+from bsting_lite.config.coordinates import build_xyz_arrays
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "xyz_coordinates_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -72,7 +72,7 @@ def test_y_guard_cells_also_match_via_periodic_wrap():
     y_hermes3_full = ds["NVh+"].values[0]  # (nx, LocalNy, nz), guards included
     myg = raw_grid.myg
 
-    # hermes-3's guard row 0 wraps to bsting_rf's interior row ny-1;
+    # hermes-3's guard row 0 wraps to bsting_lite's interior row ny-1;
     # guard row -1 wraps to interior row 0 (toroidal periodicity).
     np.testing.assert_allclose(y_hermes3_full[:, 0, :], y[:, -1, :], atol=1e-13)
     np.testing.assert_allclose(y_hermes3_full[:, -1, :], y[:, 0, :], atol=1e-13)

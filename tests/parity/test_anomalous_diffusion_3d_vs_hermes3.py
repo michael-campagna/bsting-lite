@@ -1,10 +1,10 @@
-"""Tier-2/3 parity check: bsting_rf's anomalous_diffusion_3d (specifically
+"""Tier-2/3 parity check: bsting_lite's anomalous_diffusion_3d (specifically
 its D-driven density_source term, via operators/perpendicular.py::
 div_a_grad_perp_fv) against the real, compiled hermes-3 binary.
 
 Uses ``resolve_dagp_fv_factors``, which trusts this grid's own dagp_fv_*
 fields directly (the same way ``Bxy`` is already trusted from the file --
-see dagp_fv_factors_from_geometry's docstring for why bsting_rf doesn't try
+see dagp_fv_factors_from_geometry's docstring for why bsting_lite doesn't try
 to re-derive these from the metric tensor: Zoidberg's own construction is a
 genuinely different, spline-based algorithm, confirmed on both this grid
 and a real curved stellarator grid not to be a simple normalization
@@ -40,12 +40,12 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.grid.geometry import build_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.anomalous_diffusion_3d import anomalous_diffusion_3d
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.grid.geometry import build_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.anomalous_diffusion_3d import anomalous_diffusion_3d
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "anomalous_diffusion_3d_ny16"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"

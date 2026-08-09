@@ -1,5 +1,5 @@
 """Runs hermes-3's real ``tests/integrated/2D-vorticity-inversion-fci``
-convergence check through bsting_rf. Unlike every other MMS test here, this
+convergence check through bsting_lite. Unlike every other MMS test here, this
 one does no time integration at all (real ``runtest`` overrides
 ``nout=1 timestep=1e-12`` -- effectively zero elapsed time) -- it's a pure
 static Laplacian-invert accuracy check: solve for ``phi`` once from the
@@ -19,11 +19,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from bsting_rf.config.loader import load_initial_state, load_run_config  # noqa: E402
-from bsting_rf.fci.transform import build_fci_transform  # noqa: E402
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry  # noqa: E402
-from bsting_rf.grid.gridfile import load_raw_grid  # noqa: E402
-from bsting_rf.physics.rhs import compute_phi_trajectory  # noqa: E402
+from bsting_lite.config.loader import load_initial_state, load_run_config  # noqa: E402
+from bsting_lite.fci.transform import build_fci_transform  # noqa: E402
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry  # noqa: E402
+from bsting_lite.grid.gridfile import load_raw_grid  # noqa: E402
+from bsting_lite.physics.rhs import compute_phi_trajectory  # noqa: E402
 
 BOUT_INP = Path(__file__).parent / "BOUT.inp"
 GRID_DIR = Path("/tmp/mms_xz_extract")

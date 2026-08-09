@@ -1,5 +1,5 @@
 """Runs hermes-3's real ``tests/integrated/1D-fluid-fci`` MMS convergence
-check through bsting_rf. Unlike ``1D-{density,pressure,momentum}-fci``
+check through bsting_lite. Unlike ``1D-{density,pressure,momentum}-fci``
 (exactly one field free, the other two frozen via disable_ddt=true), all
 three of Nh+/Ph+/NVh+ evolve simultaneously here with real manufactured
 sources -- checks all three fields' convergence orders from a single set

@@ -1,7 +1,7 @@
-"""Tier-2/3 parity check: bsting_rf's evolve_density against the real,
+"""Tier-2/3 parity check: bsting_lite's evolve_density against the real,
 compiled hermes-3 binary, on hermes-3's own MMS density-transport test case
 (tests/integrated/1D-density-fci, which fixes pressure/momentum via
-disable_ddt=true and evolves only density -- exactly bsting_rf's group-1
+disable_ddt=true and evolves only density -- exactly bsting_lite's group-1
 scope: density transport with a prescribed velocity).
 
 See tests/parity/README.md for the general pipeline this follows, and
@@ -18,7 +18,7 @@ instead injected by BOUT++'s generic solver-level MMS machinery, invisible
 to the physics-model source code, evaluated at BOUT++'s cell-centre y
 location ``(index + 0.5) * dy``. An earlier version of this test read the
 (zero) ``SNh+`` diagnostic directly and attributed the resulting ~2.24e-5
-residual to "bsting_rf's chord-approximated g_22" -- that explanation was
+residual to "bsting_lite's chord-approximated g_22" -- that explanation was
 wrong (retracted; g_22 was independently confirmed to match hermes-3
 exactly on this grid, see grid/geometry.py's metric-trust policy). The real
 cause was this test omitting the entire MMS source term; with it included,
@@ -30,13 +30,13 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.evolve_density import evolve_density
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.evolve_density import evolve_density
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "evolve_density_mms_ny16"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_6_16_4.fci.grid.nc"

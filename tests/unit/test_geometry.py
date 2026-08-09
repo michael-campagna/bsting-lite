@@ -11,8 +11,8 @@ geometry/Jacobian recomputation rather than an operator.
 
 import numpy as np
 
-from bsting_rf.grid.geometry import build_geometry
-from bsting_rf.grid.gridfile import RawGrid
+from bsting_lite.grid.geometry import build_geometry
+from bsting_lite.grid.gridfile import RawGrid
 
 
 def _make_circular_grid(nx=24, ny=6, nz=32, r0=0.2, r1=0.5, R0=1.5) -> RawGrid:

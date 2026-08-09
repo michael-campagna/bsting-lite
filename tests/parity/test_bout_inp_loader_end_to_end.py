@@ -23,13 +23,13 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.loader import load_initial_state, load_run_config
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.loader import load_initial_state, load_run_config
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "thermal_conduction_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -53,7 +53,7 @@ def test_loaded_initial_state_matches_hermes3_dump_exactly():
 
     # Full array, guard cells included: task #142 (2026-07-16) found the
     # earlier guard-cell exclusion here was covering up a real bug, not a
-    # genuine hermes-3/bsting_rf coordinate-convention difference --
+    # genuine hermes-3/bsting_lite coordinate-convention difference --
     # config/loader.py::load_initial_state now applies each species'
     # declared boundary condition (physics/boundary_x.py::apply_x_boundary)
     # to the freshly-evaluated function=, exactly matching what real

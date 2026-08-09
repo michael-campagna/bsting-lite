@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's x-direction (radial/plasma-edge)
+"""Tier-2/3 parity check: bsting_lite's x-direction (radial/plasma-edge)
 boundary conditions (physics/boundary_x.py, wired into physics/rhs.py via
 ``SpeciesConfig.{density,momentum,pressure}_bc``) against a real, compiled
 hermes-3 run on the curved fci-example-1 grid.
@@ -30,15 +30,15 @@ from pathlib import Path
 import jax.numpy as jnp
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.boundary_x import XBoundaryCondition, apply_x_boundary
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.boundary_x import XBoundaryCondition, apply_x_boundary
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "x_boundary_conditions_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"

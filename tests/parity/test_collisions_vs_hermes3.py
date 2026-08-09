@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's collisions (physics/collisions.py)
+"""Tier-2/3 parity check: bsting_lite's collisions (physics/collisions.py)
 against the real, compiled hermes-3 binary.
 
 Two runs, isolating different pieces:
@@ -34,21 +34,21 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.collisions import (
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.collisions import (
     collide,
     electron_electron_collision_frequency,
     electron_ion_collision_frequency,
     electron_ion_momentum_coefficient,
     ion_ion_collision_frequency,
 )
-from bsting_rf.physics.evolve_momentum import evolve_momentum
-from bsting_rf.physics.evolve_pressure import evolve_pressure
+from bsting_lite.physics.evolve_momentum import evolve_momentum
+from bsting_lite.physics.evolve_pressure import evolve_pressure
 
 NORMALIZATION = Normalization.from_reference_quantities(Tnorm=5.0, Nnorm=1e18, Bnorm=1.0)
 A_E, A_H, Z_H = 1.0 / 1836.0, 1.0, 1.0

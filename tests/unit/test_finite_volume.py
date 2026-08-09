@@ -5,10 +5,10 @@ exact plain y-shifts and the finite-volume geometry can be hand-computed.
 
 import numpy as np
 
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry
-from bsting_rf.operators.finite_volume import build_fv_geometry, div_par_mod
-from bsting_rf.grid.gridfile import RawGrid
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry
+from bsting_lite.operators.finite_volume import build_fv_geometry, div_par_mod
+from bsting_lite.grid.gridfile import RawGrid
 
 
 def _make_uniform_grid(nx, ny, nz, mxg):

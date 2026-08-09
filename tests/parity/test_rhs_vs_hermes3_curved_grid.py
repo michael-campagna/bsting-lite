@@ -1,4 +1,4 @@
-"""Tier-3 parity check: bsting_rf's assembled physics/rhs.py pipeline
+"""Tier-3 parity check: bsting_lite's assembled physics/rhs.py pipeline
 against a real, compiled hermes-3 run on a genuinely non-orthogonal,
 curved FCI grid (hermes-3's own tests/integrated/fci-example-1, which
 reuses examples/stellarator/transport-emc3's zoidberg-w7x-generated
@@ -16,7 +16,7 @@ Getting this run to agree took two real fixes, both documented in
 tests/validation_runs/rhs_combined_fci_example_1_curved/metadata.json in
 detail:
 
-1. A genuine port bug: bsting_rf/fci/transform.py's x out-of-domain check
+1. A genuine port bug: bsting_lite/fci/transform.py's x out-of-domain check
    was computed from the *floored* corner index rather than the raw
    xt_prime value, unlike hermes-3's own fci.cxx (`xt_prime[i] < xstart or
    xt_prime[i] > xend`, checked before flooring). Invisible on every flat
@@ -36,14 +36,14 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "rhs_combined_fci_example_1_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -102,7 +102,7 @@ def test_rhs_matches_hermes3_on_curved_non_orthogonal_grid():
     # at the edge of "interior" can still touch a real sheath-boundary
     # point flagged by transform.*.is_boundary (correctly excluded via
     # not_boundary below) or, one point further, a guard cell whose
-    # x-direction boundary condition bsting_rf doesn't model (not an
+    # x-direction boundary condition bsting_lite doesn't model (not an
     # is_boundary flag at all -- see module docstring point 2).
     mxg = raw_grid.mxg
     interior_x = slice(mxg + 1, raw_grid.nx - mxg - 1)

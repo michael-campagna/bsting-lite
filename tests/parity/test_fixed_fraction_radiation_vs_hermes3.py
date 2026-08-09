@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's fixed-fraction impurity radiated
+"""Tier-2/3 parity check: bsting_lite's fixed-fraction impurity radiated
 power (physics/fixed_fraction_radiation.py, wired into physics/rhs.py via
 config.fixed_fraction_radiation; the cell-averaging it depends on is
 physics/cell_average.py -- task #124-#127, 2026-07-13) against a real,
@@ -31,16 +31,16 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import FixedFractionRadiationConfig, RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.boundary_x import XBoundaryCondition
-from bsting_rf.physics.fixed_fraction_radiation import fixed_fraction_radiated_power
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import FixedFractionRadiationConfig, RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.boundary_x import XBoundaryCondition
+from bsting_lite.physics.fixed_fraction_radiation import fixed_fraction_radiated_power
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "fixed_fraction_radiation_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"

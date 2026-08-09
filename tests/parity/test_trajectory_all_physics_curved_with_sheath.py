@@ -69,17 +69,17 @@ from pathlib import Path
 import diffrax
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.integrate.diffrax_backend import integrate
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.boundary_x import XBoundaryCondition
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.integrate.diffrax_backend import integrate
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.boundary_x import XBoundaryCondition
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "trajectory_all_physics_curved_with_sheath"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -232,7 +232,7 @@ def test_integrated_trajectory_tracks_hermes3_with_sheath():
                 rel_scale = np.maximum(np.abs(hermes3)[mask], 1e-8)
                 rel = diff / rel_scale
                 print(f"  t={t_target:.3f} {name}.{field}: max abs={diff.max():.3e} max rel={rel.max():.3e}")
-                assert np.isfinite(diff).all(), f"t={t_target} {name}.{field}: NaN/inf in bsting_rf trajectory"
+                assert np.isfinite(diff).all(), f"t={t_target} {name}.{field}: NaN/inf in bsting_lite trajectory"
                 assert diff.max() < 1.0, (
                     f"t={t_target} {name}.{field}: max abs diff {diff.max():.3e} -- trajectory has "
                     "diverged by an O(1) amount, not just accumulated integrator-difference error"
@@ -242,5 +242,5 @@ def test_integrated_trajectory_tracks_hermes3_with_sheath():
         vort_hermes3 = get_field(DMP_FILE, "Vort", t_index=t_index)
         diff = np.abs(vort_mine - vort_hermes3)[mask]
         print(f"  t={t_target:.3f} vorticity: max abs={diff.max():.3e}")
-        assert np.isfinite(diff).all(), f"t={t_target} vorticity: NaN/inf in bsting_rf trajectory"
+        assert np.isfinite(diff).all(), f"t={t_target} vorticity: NaN/inf in bsting_lite trajectory"
         assert diff.max() < 1.0, f"t={t_target} vorticity: max abs diff {diff.max():.3e} -- diverged"

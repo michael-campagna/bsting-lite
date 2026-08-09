@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's electron-neutral/ion-neutral/neutral-
+"""Tier-2/3 parity check: bsting_lite's electron-neutral/ion-neutral/neutral-
 neutral collision formulas (physics/collisions.py's three newest functions,
 wired into physics/rhs.py::_apply_collisions) against a real, compiled
 hermes-3 run with a genuine neutral species (h, via neutral_mixed) mixed
@@ -27,22 +27,22 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.collisions import (
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.collisions import (
     collide,
     electron_neutral_collision_frequency,
     ion_neutral_collision_frequency,
     neutral_neutral_collision_frequency,
 )
-from bsting_rf.physics.neutral_mixed import neutral_mixed
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.physics.neutral_mixed import neutral_mixed
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "collisions_neutral_ny32"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"

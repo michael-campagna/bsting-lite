@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's evolve_pressure against the real,
+"""Tier-2/3 parity check: bsting_lite's evolve_pressure against the real,
 compiled hermes-3 binary, on hermes-3's own MMS pressure-transport test case
 (tests/integrated/1D-pressure-fci, which fixes density/momentum via
 disable_ddt=true and evolves only pressure -- isolating the advection +
@@ -21,13 +21,13 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.evolve_pressure import evolve_pressure
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.evolve_pressure import evolve_pressure
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "evolve_pressure_ny16"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_6_16_4.fci.grid.nc"

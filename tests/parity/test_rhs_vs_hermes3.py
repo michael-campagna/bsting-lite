@@ -1,4 +1,4 @@
-"""Tier-3 parity check: bsting_rf's assembled physics/rhs.py pipeline
+"""Tier-3 parity check: bsting_lite's assembled physics/rhs.py pipeline
 against real, compiled hermes-3 runs -- built up incrementally, one global
 component at a time, each reusing an *already-validated* archived run
 rather than requiring new hermes-3 runs (every one of these configs was
@@ -20,14 +20,14 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.rhs import build_rhs
 
 VALIDATION_RUNS = Path(__file__).parent.parent / "validation_runs"
 
@@ -256,8 +256,8 @@ def test_rhs_matches_hermes3_with_quasineutral_and_zero_current():
     # Ne/Ve (the same check test_electron_closures_vs_hermes3 already does
     # for the bare functions; this confirms build_rhs wires them the same
     # way).
-    from bsting_rf.physics.quasineutral import quasineutral_density
-    from bsting_rf.physics.zero_current import zero_current_velocity
+    from bsting_lite.physics.quasineutral import quasineutral_density
+    from bsting_lite.physics.zero_current import zero_current_velocity
 
     Nh, Vh = Nh_state["density"], Nh_state["momentum"] / (AA_H * np.maximum(Nh_state["density"], 1e-5))
     Ne_mine = np.asarray(quasineutral_density(Z_H * Nh, Z_E))
@@ -281,7 +281,7 @@ def test_rhs_matches_hermes3_with_diamagnetic_drift():
 
         pytest.skip(f"validation run not present: {dmp_file}")
 
-    from bsting_rf.config.schema import DriftConfig
+    from bsting_lite.config.schema import DriftConfig
 
     config = RunConfig(
         grid_file=Path("unused"), normalization=NORMALIZATION, solver=SolverConfig(),

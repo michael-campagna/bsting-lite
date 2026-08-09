@@ -1,5 +1,5 @@
 """Runs hermes-3's real ``tests/integrated/1D-conduction-fci`` MMS
-convergence check through bsting_rf. Single electron species (no ions),
+convergence check through bsting_lite. Single electron species (no ions),
 ``[e] thermal_conduction=true`` + ``[collisions] electron_electron=true`` --
 exercises the Spitzer-Harm-style parallel heat conduction term driven by
 electron-electron self-collisions (``physics/collisions.py::

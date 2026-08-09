@@ -27,15 +27,15 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import div_a_grad_perp_fv, resolve_dagp_fv_factors
-from bsting_rf.physics.state import add_phi1, add_vorticity
-from bsting_rf.physics.vorticity import pi_hat, solve_phi
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import div_a_grad_perp_fv, resolve_dagp_fv_factors
+from bsting_lite.physics.state import add_phi1, add_vorticity
+from bsting_lite.physics.vorticity import pi_hat, solve_phi
 
 AA_H, Z_H = 1.0, 1.0
 AA_E, Z_E = 1.0 / 1836.0, -1.0
@@ -135,8 +135,8 @@ def test_relax_potential_wired_into_rhs_no_nan():
     ``relax_potential_ddt_phi1``'s own docstring for why guard-cell NaNs
     specifically would be dangerous for a genuinely time-integrated field
     like ``phi1``) on a real grid."""
-    from bsting_rf.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
-    from bsting_rf.physics.rhs import build_rhs
+    from bsting_lite.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
+    from bsting_lite.physics.rhs import build_rhs
 
     RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "vorticity_ny16"
     GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"

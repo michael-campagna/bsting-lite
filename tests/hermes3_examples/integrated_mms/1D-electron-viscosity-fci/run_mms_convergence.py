@@ -1,5 +1,5 @@
 """Runs hermes-3's real ``tests/integrated/1D-electron-viscosity-fci`` MMS
-convergence check through bsting_rf. Electron species + ``collisions`` +
+convergence check through bsting_lite. Electron species + ``collisions`` +
 ``electron_viscosity``, N/P frozen via disable_ddt=true, NVe free with
 isMMS=true -- exercises ``physics/electron_viscosity.py`` for the first
 time under MMS.

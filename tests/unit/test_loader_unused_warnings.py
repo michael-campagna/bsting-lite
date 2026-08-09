@@ -5,7 +5,7 @@ import warnings
 
 import pytest
 
-from bsting_rf.config.loader import UnusedOptionWarning, _warn_unused
+from bsting_lite.config.loader import UnusedOptionWarning, _warn_unused
 
 
 def test_known_key_produces_no_warning():

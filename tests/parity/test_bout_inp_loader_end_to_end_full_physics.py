@@ -18,7 +18,7 @@ simpler thermal_conduction_curved check never touched:
   - the full ddt(Vort) check, not just N/NV/P
 
 Also confirms UnusedOptionWarning fires for [vorticity:laplacian] (a
-whole sub-section with no bsting_rf equivalent -- hermes-3-specific PETSc
+whole sub-section with no bsting_lite equivalent -- hermes-3-specific PETSc
 solver options) and for [collisions]'s per-pair toggles, and does NOT
 fire spuriously for anything this run's BOUT.inp legitimately uses.
 """
@@ -29,14 +29,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from bsting_rf.config.loader import UnusedOptionWarning, load_initial_state, load_run_config
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.loader import UnusedOptionWarning, load_initial_state, load_run_config
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "trajectory_all_physics_curved_with_sheath"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -90,7 +90,7 @@ def test_run_config_assembled_correctly_from_bout_inp():
     # These are real (nx,ny,nz) fields, not scalars.
     assert np.asarray(h_plus.anomalous_D).shape == (raw_grid.nx, raw_grid.ny, raw_grid.nz)
 
-    # [vorticity:laplacian] has no bsting_rf equivalent -- must be flagged
+    # [vorticity:laplacian] has no bsting_lite equivalent -- must be flagged
     # loudly, not silently dropped.
     messages = [str(w.message) for w in caught]
     assert any("vorticity:laplacian" in m and "entire sub-section" in m for m in messages), (

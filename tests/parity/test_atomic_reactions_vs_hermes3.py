@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's AMJUEL/Amjuel atomic reaction
+"""Tier-2/3 parity check: bsting_lite's AMJUEL/Amjuel atomic reaction
 components (physics/amjuel_hyd_ionisation.py, physics/amjuel_hyd_
 recombination.py, physics/hydrogen_charge_exchange.py, wired into
 physics/rhs.py via config.include_{ionisation,recombination,
@@ -36,22 +36,22 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.amjuel_hyd_ionisation import amjuel_hyd_ionisation
-from bsting_rf.physics.amjuel_hyd_recombination import amjuel_hyd_recombination
-from bsting_rf.physics.boundary_x import XBoundaryCondition
-from bsting_rf.physics.hydrogen_charge_exchange import (
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.amjuel_hyd_ionisation import amjuel_hyd_ionisation
+from bsting_lite.physics.amjuel_hyd_recombination import amjuel_hyd_recombination
+from bsting_lite.physics.boundary_x import XBoundaryCondition
+from bsting_lite.physics.hydrogen_charge_exchange import (
     hydrogen_charge_exchange_same_isotope,
     hydrogen_charge_exchange_same_isotope_energy,
     hydrogen_cx_rate_coefficient,
 )
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.physics.rhs import build_rhs
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "atomic_reactions_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"

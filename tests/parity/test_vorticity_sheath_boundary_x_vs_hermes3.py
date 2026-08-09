@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's ``sheath_boundary=true`` radial (X)
+"""Tier-2/3 parity check: bsting_lite's ``sheath_boundary=true`` radial (X)
 phi Dirichlet value (``physics/vorticity.py::sheath_phi_boundary_value``,
 task #131) against a real, compiled hermes-3 run.
 
@@ -20,12 +20,12 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.laplacian import build_laplacian_coeffs, factorize_laplacian_per_plane
-from bsting_rf.physics.vorticity import sheath_phi_boundary_value, solve_phi
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.laplacian import build_laplacian_coeffs, factorize_laplacian_per_plane
+from bsting_lite.physics.vorticity import sheath_phi_boundary_value, solve_phi
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "vorticity_sheath_boundary_x_curved"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"

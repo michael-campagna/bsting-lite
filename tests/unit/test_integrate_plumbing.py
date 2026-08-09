@@ -8,14 +8,14 @@ from pathlib import Path
 import jax.numpy as jnp
 import jax.tree_util as jtu
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry
-from bsting_rf.integrate import custom_backend, diffrax_backend
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.physics.rhs import assert_structure_preserved, build_rhs
-from bsting_rf.physics.state import zeros_like_shape
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.config.schema import DriftConfig, RunConfig, SolverConfig, SpeciesConfig
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry
+from bsting_lite.integrate import backward_euler, custom_backend, diffrax_backend
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.physics.rhs import assert_structure_preserved, build_rhs
+from bsting_lite.physics.state import zeros_like_shape
 from tests.unit.test_geometry import _make_circular_grid
 
 
@@ -80,6 +80,24 @@ def test_custom_backend_leaves_zero_state_unchanged():
     state0["species"]["e"]["pressure"] = state0["species"]["e"]["pressure"] + 1.0
 
     result = custom_backend.integrate(
+        rhs, state0, t0=config.solver.t0, t1=config.solver.t1, dt0=config.solver.dt0
+    )
+    for leaf_a, leaf_b in zip(jtu.tree_leaves(state0), jtu.tree_leaves(result.ys)):
+        assert jnp.allclose(leaf_a, leaf_b)
+
+
+def test_backward_euler_backend_leaves_zero_state_unchanged():
+    grid = _make_circular_grid(nx=8, ny=4, nz=8)
+    geometry = build_geometry(grid)
+    transform = build_fci_transform(grid)
+    fv_geometry = build_fv_geometry(geometry, transform)
+    config = _make_config()
+    rhs = build_rhs(geometry, transform, fv_geometry, config)
+
+    state0 = zeros_like_shape((grid.nx, grid.ny, grid.nz), config.species)
+    state0["species"]["h+"]["momentum"] = state0["species"]["h+"]["momentum"] + 2.0
+
+    result = backward_euler.integrate(
         rhs, state0, t0=config.solver.t0, t1=config.solver.t1, dt0=config.solver.dt0
     )
     for leaf_a, leaf_b in zip(jtu.tree_leaves(state0), jtu.tree_leaves(result.ys)):

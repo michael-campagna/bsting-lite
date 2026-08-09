@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's Laplacian invert
+"""Tier-2/3 parity check: bsting_lite's Laplacian invert
 (operators/laplacian.py, the elliptic solve behind vorticity's Vort -> phi
 step) against a real, compiled hermes-3 run.
 
@@ -48,11 +48,11 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.laplacian import build_laplacian_coeffs, solve_laplacian
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.laplacian import build_laplacian_coeffs, solve_laplacian
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "laplacian_ny16"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"

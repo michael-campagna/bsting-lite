@@ -1,5 +1,5 @@
 """Convergence-order harness for hermes-3's own ``tests/integrated/*-fci``
-MMS tests, run through bsting_rf instead of real BSTING/hermes-3.
+MMS tests, run through bsting_lite instead of real BSTING/hermes-3.
 
 Mirrors each test's own ``runtest`` Python script (real hermes-3, copied
 verbatim into each test's own directory here): loop over grid resolutions,
@@ -9,7 +9,7 @@ interior region the real runtest itself uses, and check the log-log
 convergence order between the two finest resolutions against the same
 threshold (1.8, i.e. expecting order-2) every real ``runtest`` uses.
 
-Deliberately calls bsting_rf's own config/loader.py + physics/rhs.py +
+Deliberately calls bsting_lite's own config/loader.py + physics/rhs.py +
 integrate/diffrax_backend.py directly rather than going through
 ``cli.run.run()`` -- avoids the CLI's NetCDF dump-write/read round trip
 entirely (same style as ``tests/validation_runs/
@@ -21,7 +21,7 @@ Interior masking matches the real runtest's own ``E[:, 2:-2, 2:-2, 0]``
 slicing exactly: 2 guard cells trimmed off each end of x (matches this
 project's own ``mxg``), 2 points trimmed off each end of y (the real
 runtest's own convention for excluding y-boundary-adjacent points, even
-though bsting_rf's y-axis carries no explicit guard-cell padding -- FCI
+though bsting_lite's y-axis carries no explicit guard-cell padding -- FCI
 transport uses yup/ydown interpolation instead, see fci/transform.py), one
 representative z index (0 -- every test this harness handles has no
 z-variation in its solution=).
@@ -36,14 +36,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from bsting_rf.config.loader import load_initial_state, load_run_config
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.integrate.diffrax_backend import integrate
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.rhs import build_rhs
+from bsting_lite.config.loader import load_initial_state, load_run_config
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.integrate.diffrax_backend import integrate
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.rhs import build_rhs
 
 _SOLUTION_ATTR = {"density": "density_solution", "pressure": "pressure_solution", "momentum": "momentum_solution"}
 

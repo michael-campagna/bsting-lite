@@ -1,5 +1,5 @@
 """Task #51: the CLI's own genuine end-to-end test -- BOUT.inp in,
-bsting_rf.cli.run's own config loading + build_rhs + diffrax integration +
+bsting_lite.cli.run's own config loading + build_rhs + diffrax integration +
 io/output.py writer out, no synthetic shortcuts. Every earlier parity test
 in this project either hand-built a RunConfig in Python or assembled a
 trajectory from a real hermes-3 dump directly; this drives the actual CLI
@@ -28,9 +28,9 @@ import pytest
 
 xhermes = pytest.importorskip("xhermes")
 
-from bsting_rf.cli.run import run
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
+from bsting_lite.cli.run import run
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
 
 REF_RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "trajectory_all_physics_curved_with_sheath"
 REF_BOUT_INP = REF_RUN_DIR / "data" / "BOUT.inp"

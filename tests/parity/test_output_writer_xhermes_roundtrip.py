@@ -1,4 +1,4 @@
-"""Confirms bsting_rf's io/output.py writer produces a run directory that
+"""Confirms bsting_lite's io/output.py writer produces a run directory that
 xhermes (via xbout's open_boutdataset) can actually open -- the same tool
 $HOME/process_outputs/read_hermes.py uses on real BSTING/hermes-3 runs.
 
@@ -29,12 +29,12 @@ import xarray as xr
 
 xhermes = pytest.importorskip("xhermes")
 
-from bsting_rf.config.loader import load_run_config
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.io.output import write_bout_dump
+from bsting_lite.config.loader import load_run_config
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.io.output import write_bout_dump
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "trajectory_all_physics_curved_with_sheath"
 GRID_FILE = RUN_DIR / "W7X_smooth_fci_example_1.fci.grid.nc"
@@ -139,11 +139,11 @@ def test_written_values_round_trip_exactly(written_run):
         # true initial condition, only computed starting from the first
         # real RHS evaluation onward (the same class of "t=0 in the dump
         # isn't a meaningful value" quirk this project has already run
-        # into with ddt() -- see PARITY.md). bsting_rf's own
+        # into with ddt() -- see PARITY.md). bsting_lite's own
         # compute_phi_trajectory DOES solve it at t=0 (there's no reason
         # not to), so comparing against hermes-3's placeholder zero there
         # would only be checking hermes-3's quirk, not correctness --
-        # confirmed instead that bsting_rf's t=0 phi is within ~0.1% of
+        # confirmed instead that bsting_lite's t=0 phi is within ~0.1% of
         # hermes-3's own t=1 phi (computed from the barely-evolved t=1
         # state), strong evidence the solve itself is right.
         phi_theirs_written = ds["phi"].values[1:]

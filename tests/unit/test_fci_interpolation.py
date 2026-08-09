@@ -13,7 +13,7 @@ Two independent checks:
 
 import numpy as np
 
-from bsting_rf.fci.interpolation import apply_fci_interp, hermite_basis, hermite_taps
+from bsting_lite.fci.interpolation import apply_fci_interp, hermite_basis, hermite_taps
 
 
 def _literal_new_weights(t_x: float, t_z: float) -> np.ndarray:

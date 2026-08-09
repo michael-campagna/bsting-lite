@@ -1,4 +1,4 @@
-"""Tier-2/3 parity check: bsting_rf's physics/neutral_mixed.py (a
+"""Tier-2/3 parity check: bsting_lite's physics/neutral_mixed.py (a
 self-contained neutral species -- density+momentum+pressure evolved
 together, unlike ions/electrons' evolve_density+momentum+pressure
 composition) against a real, compiled hermes-3 run.
@@ -27,14 +27,14 @@ from pathlib import Path
 
 import numpy as np
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.fci.transform import build_fci_transform
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_dagp_fv_fields, load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.finite_volume import build_fv_geometry
-from bsting_rf.operators.perpendicular import resolve_dagp_fv_factors
-from bsting_rf.physics.neutral_mixed import neutral_mixed
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.fci.transform import build_fci_transform
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_dagp_fv_fields, load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.finite_volume import build_fv_geometry
+from bsting_lite.operators.perpendicular import resolve_dagp_fv_factors
+from bsting_lite.physics.neutral_mixed import neutral_mixed
 
 RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "neutral_mixed_ny32"
 GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"

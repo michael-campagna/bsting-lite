@@ -88,11 +88,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from bsting_rf.config.normalization import Normalization
-from bsting_rf.grid.geometry import build_geometry, normalize_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
-from bsting_rf.io.hermes3_dump import get_field
-from bsting_rf.operators.laplacian import (
+from bsting_lite.config.normalization import Normalization
+from bsting_lite.grid.geometry import build_geometry, normalize_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
+from bsting_lite.io.hermes3_dump import get_field
+from bsting_lite.operators.laplacian import (
     build_chebyshev_preconditioner,
     build_multigrid_preconditioner,
     compute_laplacian_eigenvalue_bounds,
@@ -100,7 +100,7 @@ from bsting_rf.operators.laplacian import (
     solve_laplacian_variational,
     solve_laplacian_variational_chebyshev,
 )
-from bsting_rf.physics.vorticity import pi_hat, solve_phi
+from bsting_lite.physics.vorticity import pi_hat, solve_phi
 
 AA_H, Z_H = 1.0, 1.0
 AA_E, Z_E = 1.0 / 1836.0, -1.0
@@ -307,7 +307,7 @@ def test_standalone_chebyshev_solver_matches_jacobi_on_flat_grid():
     the small flat grid here for the same reason as the preconditioner
     test above (curved grid's eigenvalue-bounds setup is ~48s, too slow
     for the routine suite; benchmarked separately in
-    ``bsting_rf/cluster/bench_standalone_chebyshev.py``, see PARITY.md's
+    ``bsting_lite/cluster/bench_standalone_chebyshev.py``, see PARITY.md's
     task #65 entry)."""
     RUN_DIR = Path(__file__).parent.parent / "validation_runs" / "vorticity_ny16"
     GRID_FILE = RUN_DIR / "MMS_straight_slab_8_32_4_True.fci.grid.nc"

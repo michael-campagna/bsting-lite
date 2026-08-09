@@ -4,7 +4,7 @@ recomputation against it.
 Fixture: tests/fixtures/poloidal_const_4_2_4_1.fci.nc, copied verbatim (read
 -only) from zoidberg's own MMS test suite
 (zoidberg/zoidberg/test/mms/poloidal_const_4_2_4_1.fci.nc) -- a real,
-already-generated small FCI grid, not a synthetic bsting_rf fixture. This is
+already-generated small FCI grid, not a synthetic bsting_lite fixture. This is
 the first real-file exercise of grid/gridfile.py's NetCDF schema
 compatibility with Zoidberg's actual output.
 
@@ -22,8 +22,8 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
-from bsting_rf.grid.geometry import build_geometry
-from bsting_rf.grid.gridfile import load_raw_grid
+from bsting_lite.grid.geometry import build_geometry
+from bsting_lite.grid.gridfile import load_raw_grid
 
 FIXTURE = Path(__file__).parent.parent / "fixtures" / "poloidal_const_4_2_4_1.fci.nc"
 

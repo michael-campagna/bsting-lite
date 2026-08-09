@@ -8,7 +8,7 @@ level once evolve_density is wired up.
 
 import numpy as np
 
-from bsting_rf.operators.parallel import div_par, div_par_fvv, grad_par
+from bsting_lite.operators.parallel import div_par, div_par_fvv, grad_par
 
 
 def test_grad_par_matches_hand_computed_central_difference():
