@@ -25,6 +25,8 @@ Then confirm a GPU is visible:
 ```bash
 python3 -c "import jax; print(jax.devices())"
 ```
+You should see something like '[CudaDevice(id=0)]'. If it mentions something to do with CPUs,
+you may have to troubleshoot.
 
 To also run the test suite, install the dev extra:
 
