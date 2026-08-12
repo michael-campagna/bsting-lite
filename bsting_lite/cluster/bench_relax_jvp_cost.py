@@ -1,15 +1,9 @@
-"""Task #75 follow-up: measures jax.jvp cost (what lineax.GMRES actually
+"""Measures jax.jvp cost (what lineax.GMRES actually
 pays per Krylov iteration inside diffrax's Newton solve -- see
-integrate/diffrax_backend.py's own docstring, and task #69's finding that
-this, not plain forward rhs() cost, is the metric that determines whether
-a large-grid diffrax integration is tractable) for "relax" vs "banded" vs
-"chebyshev" on the curved W7-X grid -- the same grid used throughout this
-session's other benchmarks, for direct comparability.
-
-Updated (task #109, 2026-07-12) to the consolidated 5-method production
-set -- "variational" (superseded by "banded") and its own
-`vorticity_chebyshev_degree` kwarg (already unused by "chebyshev" itself)
-dropped, since RunConfig no longer accepts either.
+integrate/diffrax_backend.py's own docstring; this, not plain forward
+rhs() cost, is the metric that determines whether a large-grid diffrax
+integration is tractable) for "relax" vs "banded" vs
+"chebyshev" on the curved W7-X grid.
 """
 
 import time

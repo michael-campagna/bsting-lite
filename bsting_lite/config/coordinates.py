@@ -25,7 +25,7 @@ y-guard indexing; see ``grid/gridfile.py``), so the ``myg`` offset above
 is moot for bsting_lite's own y-axis: ``y = 2*pi*(iy+0.5)/ny`` for
 ``iy=0..ny-1`` directly, no shift needed.
 
-Verified empirically (BOUT.inp loader, stage 2, 2026-07-08): a real
+Verified empirically: a real
 hermes-3 run on fci-example-1's W7-X grid, with ``[Nh+]``/``[NVh+]``/
 ``[Ph+])`` set to ``function = x``/``y``/``z`` respectively, dumped and
 compared against these formulas

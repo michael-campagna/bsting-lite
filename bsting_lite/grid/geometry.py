@@ -1,7 +1,7 @@
 """Metric tensor and Jacobian -- trusted from the grid file when Zoidberg
 provides a complete one, recomputed from primitive grid geometry otherwise.
 
-**Policy (revised 2026-07-06)**: when a grid file carries the complete set
+**Policy**: when a grid file carries the complete set
 of metric components (``g11/g13/g22/g33/g_11/g_13/g_22/g_33`` --
 ``grid/gridfile.py::load_grid_metric_fields``), ``build_geometry`` uses them
 directly, matching how ``Bxy``/``dagp_fv_*`` are already trusted from the
@@ -381,17 +381,12 @@ def _bxy_with_x_boundary(grid: RawGrid) -> np.ndarray:
     """hermes-3.cxx explicitly reapplies ``coord->Bxy.applyBoundary("neumann_o2")``
     to Bxy's x guard cells every run, regardless of whatever guard-cell
     values Zoidberg happened to write into the grid file's own ``Bxy``
-    array -- confirmed those two differ by O(1e-2) on the real curved
-    fci-example-1 grid (not a rounding-level difference). Found 2026-07-06
-    while root-causing a ~1e-9 ddt() floor localized (with 100% correlation)
-    to points whose FCI interpolation stencil reaches an x guard cell:
-    Bxy's *own* x-guard cells feed into ``cellarea_yup/ydown`` (via
-    ``By_cell_yhigh/ylow = 0.5*(Bxy + Bxy.yup()/ydown())``), so trusting
-    the file's raw (non-neumann_o2) Bxy guard cells there was silently
-    wrong on any grid where they differ from the reapplied value -- N and V
-    themselves were independently verified (via direct hermes-3
-    instrumentation) to interpolate correctly even at guard-touching
-    points, isolating the bug to Bxy specifically.
+    array -- these two can genuinely differ (not a rounding-level
+    difference) on a real curved grid. Bxy's own x-guard cells feed into
+    ``cellarea_yup/ydown`` (via ``By_cell_yhigh/ylow = 0.5*(Bxy +
+    Bxy.yup()/ydown())``), so trusting the file's raw (non-neumann_o2)
+    Bxy guard cells there is wrong on any grid where they differ from the
+    reapplied value.
 
     ``apply_x_boundary`` only implements ``mxg == 2`` (this project's only
     real guard width) -- fall back to the file's raw ``Bxy`` unchanged for
@@ -478,8 +473,7 @@ def normalize_geometry(geometry: Geometry, normalization: Normalization) -> Geom
     dimensionless index spacings, per hermes-3.cxx's own comment: "dx,dy and
     dz are dimensionless, so J has SI units of volume").
 
-    G1/G3 (found 2026-07-06, once actually exercised by vorticity on a real
-    curved grid -- see PARITY.md): since ``_christoffel_G1_G3`` differences
+    G1/G3: since ``_christoffel_G1_G3`` differences
     ``J*g11``/``J*g13``/``J*g33`` with respect to the *dimensionless* x/z
     index (not a physical length -- ``dx``/``dz`` are left unnormalized, as
     noted above), differentiation doesn't change units, so

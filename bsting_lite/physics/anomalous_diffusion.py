@@ -18,7 +18,7 @@ div_a_grad_perp_upwind_x`` needs the real (possibly z-varying) metric at
 each z-plane -- see that module's docstring.
 
 **Cannot be validated against real hermes-3 on any grid this project can
-build (confirmed 2026-07-13, task #119, not merely assumed).** Real
+build.** Real
 hermes-3's own ``AnomalousDiffusion::transform()`` is structurally
 incompatible with the FCI paralleltransform every grid in this project
 uses, at two independent points, both hit directly:

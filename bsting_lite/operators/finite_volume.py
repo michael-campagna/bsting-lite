@@ -88,8 +88,7 @@ def build_fv_geometry(geometry: Geometry, transform: FCITransform) -> FVGeometry
     # metric slices by interpolation, see grid/gridfile.py::
     # load_parallel_metric_fields), not from FCI-interpolating this
     # project's own base-plane g_22 the way a genuine field like N/P/V is
-    # interpolated. Found 2026-07-06 -- see evolve_pressure.py's identical
-    # fix and PARITY.md for the validated impact on Div_par(V).
+    # interpolated -- see evolve_pressure.py's identical handling.
     g_22 = geometry.g_22
     if geometry.g_22_up is not None:
         g_22_up, g_22_down = geometry.g_22_up, geometry.g_22_down
@@ -206,34 +205,32 @@ def div_par_k_grad_par_mod(
     ``k_up``/``k_down``/``f_up``/``f_down`` are an override mechanism for
     callers whose ``k``/``f`` are themselves a product or ratio of other
     tracked fields (e.g. ion_viscosity's ``eta / Bxy``, ``sqrt(Bxy) * V``).
-    Found 2026-07-06: BOUT-dev's ``Field3D::operator/``/``operator*``
-    propagate parallel slices as ``(a/b).yup() = a.yup() / b.yup()`` (and
-    likewise for ``*``) -- dividing/multiplying the two operands' *already
-    separately interpolated* slices, NOT interpolating the combined
+    Invariant: BOUT-dev's ``Field3D::operator/``/``operator*`` propagate
+    parallel slices as ``(a/b).yup() = a.yup() / b.yup()`` (and likewise
+    for ``*``) -- dividing/multiplying the two operands' already
+    separately interpolated slices, not interpolating the combined
     quotient/product field as a single field. Since FCI (Hermite-spline)
     interpolation doesn't commute with division/multiplication on a
     genuinely curved grid (`interp(a/b) != interp(a)/interp(b)` in
     general), computing ``k = a/b`` first and then calling plain
     ``yup(k, transform)`` (this function's default when no override is
-    given) gives a different, measurably wrong answer on curved grids --
-    confirmed via direct hermes-3 instrumentation, isolating a
-    ~3.8e-5-relative residual in `ion_viscosity`'s momentum contribution to
-    exactly this. Callers building `k`/`f` from other fields via `*`/`/`
+    given) gives a different, measurably wrong answer on curved grids.
+    Callers building `k`/`f` from other fields via `*`/`/`
     must interpolate the *factors* separately and pass the combined
     up/down values in through these overrides instead of relying on this
     function's own (otherwise-correct, for a directly-tracked field like
     `kappa_par` or `T`) interpolation of `k`/`f` themselves.
 
-    ``monotonic`` (task #214): ports BOUT-dev's opt-in
-    ``XZMonotonicHermiteSpline`` (see ``fci/interpolation.py::
-    apply_fci_interp``'s docstring for the full derivation) to this
-    operator's own default (non-overridden) ``k``/``f`` interpolation only
-    -- found root-causing a real bsting_lite divergence where ``kappa_par``
-    (floor-clamped to exactly 0 at one isolated point once its species'
-    pressure drifted slightly negative there) developed a sharp local kink
-    that made the plain cubic spline overshoot to a wildly wrong-signed
-    ``k_down`` at a nearby point, corrupting the conduction flux's sign.
-    Does not apply to the override slots (``k_up``/``k_down``/``f_up``/
+    ``monotonic``: ports BOUT-dev's opt-in ``XZMonotonicHermiteSpline``
+    (see ``fci/interpolation.py::apply_fci_interp``'s docstring for the
+    full derivation) to this operator's own default (non-overridden)
+    ``k``/``f`` interpolation only -- fixes a real bsting_lite divergence
+    where ``kappa_par`` (floor-clamped to exactly 0 at one isolated point
+    once its species' pressure drifted slightly negative there) develops
+    a sharp local kink that makes the plain cubic spline overshoot to a
+    wildly wrong-signed ``k_down`` at a nearby point, corrupting the
+    conduction flux's sign. Does not apply to the override slots
+    (``k_up``/``k_down``/``f_up``/
     ``f_down``) -- those callers (``ion_viscosity.py``) interpolate their
     own factors separately and are unaffected by this specific failure mode.
     """

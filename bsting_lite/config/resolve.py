@@ -41,10 +41,7 @@ resolves cleanly in real hermes-3. bsting_lite's loader has no equivalent
 "every component registers its defaults up front" init pass (config is
 loaded in one shot, not via a running component tree), so without this
 carve-out a `` `species`:source`` reference to a source-less species
-raises where real hermes-3 would silently see zero (found 2026-07-30,
-task #186 -- ``helios_orthofix_dirichlet_pressure``'s ``[Ph+]`` lost its
-``source=`` line when its boundary condition was edited, and `` [Pe]
-source = `Ph+`:source`` `` then failed to load at all). Scoped to exactly
+raises where real hermes-3 would silently see zero. Scoped to exactly
 the ``source`` key, not a general missing-key fallback -- other keys
 (``function=`` etc.) have no such real-hermes3-side default and should
 keep failing loudly if referenced but absent.

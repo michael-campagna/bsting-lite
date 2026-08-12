@@ -100,8 +100,8 @@ def div_par_single(
     prefer ``geometry.g_22_up/down``/``geometry.J_up/down`` (trusted from
     the grid file's own ``forward_``/``backward_`` metric components) over
     FCI-interpolating the base-plane ``geometry.g_22``/``geometry.J``
-    yourself (``yup(geometry.J, transform)`` etc.) -- confirmed 2026-07-06
-    that these are NOT equivalent on a genuinely curved grid (real
+    yourself (``yup(geometry.J, transform)`` etc.) -- these are not
+    equivalent on a genuinely curved grid (real
     hermes-3 never obtains parallel metric slices by interpolation; see
     ``grid/gridfile.py::load_parallel_metric_fields``), only coincidentally
     equal on shear-free straight-slab grids where g_22 barely varies along

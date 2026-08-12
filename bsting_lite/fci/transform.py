@@ -27,8 +27,8 @@ from bsting_lite.grid.gridfile import RawGrid
 class FCIMap:
     """Precomputed 16-tap gather/weight table for one y-offset (+1 or -1).
 
-    Registered as a JAX pytree (task #212 follow-up, see RhsArgs's docstring
-    in physics/rhs.py) -- all four fields are arrays, no static metadata."""
+    Registered as a JAX pytree (see RhsArgs's docstring in
+    physics/rhs.py) -- all four fields are arrays, no static metadata."""
 
     gather_idx: jnp.ndarray  # (nx, ny, nz, 16) int32, flat index into f.reshape(-1)
     weights: jnp.ndarray  # (nx, ny, nz, 16)
@@ -46,19 +46,17 @@ class FCIMap:
     # project's validated configs enables it, so INNER-x crossings (xt_prime <
     # xstart) are never touched by that component in real hermes-3, even though
     # they're still genuine ``is_boundary`` points for FCI-interpolation-
-    # validity purposes. Found 2026-07-18 (task #136): every inner-boundary
-    # crossing at an interior (non-guard-cell) x on the W7-X production grid
-    # occurs at x=mxg (the innermost physical radial ring) -- exactly where a
-    # ~0.214 max-abs-diff residual in ddt(NVe) had been concentrating.
-    # Restricting sheath_boundary_parallel's own corrections (phi guard cell,
-    # evolve_momentum's Nlim/V/P ``*_bndry`` overrides, electron heat flux) to
-    # this outer-only flag cut that residual to ~7.2e-2; see rhs.py's
-    # ``_apply_sheath_boundary``/``_apply_exb_drift`` and evolve_momentum.py
-    # for the other half of this fix (the ``double_outer`` O1 fallback).
+    # validity purposes. sheath_boundary_parallel's own corrections (phi
+    # guard cell, evolve_momentum's Nlim/V/P ``*_bndry`` overrides,
+    # electron heat flux) must be restricted to this outer-only flag, not
+    # the general ``is_boundary`` -- see rhs.py's
+    # ``_apply_sheath_boundary``/``_apply_exb_drift`` and
+    # evolve_momentum.py for the other half of this (the ``double_outer``
+    # O1 fallback).
 
 
-# Task #212 follow-up: registered as a JAX pytree (see RhsArgs's docstring
-# in physics/rhs.py) -- all four fields are arrays, no static metadata.
+# Registered as a JAX pytree (see RhsArgs's docstring in physics/rhs.py)
+# -- all four fields are arrays, no static metadata.
 jax.tree_util.register_dataclass(
     FCIMap,
     data_fields=["gather_idx", "weights", "is_boundary", "is_boundary_outer"],
@@ -75,19 +73,14 @@ def _corner_and_fraction(t_prime: np.ndarray, lo: int, hi: int, periodic: bool, 
     ``out_of_domain`` (x only) is evaluated on the *raw* ``t_prime`` value
     against ``[xstart, xend]`` -- exactly ``fci.cxx``'s own
     ``(xt_prime[i] >= xstart) and (xt_prime[i] <= xend)`` continue-if-not-
-    boundary check (``xend = hi - 1`` here), NOT on the floored corner index.
-    Found 2026-07-06 testing on a real curved production grid (hermes-3's
-    own tests/integrated/fci-example-1, zoidberg-w7x W7-X_smooth.nc): on
-    every straight-slab MMS test grid used up to that point, no field line
-    ever actually left the domain in x, so this distinction was invisible.
-    On a real grid it matters a lot -- a point with e.g. ``t_prime =
-    xend - 0.5`` (a fractional value strictly between the last two valid
-    grid points) floors to corner ``xend - 1 < hi``, so the old
-    floor-then-compare check wrongly called it interior, when hermes-3
-    itself already treats it as a real sheath/wall boundary crossing
-    (``sheath_boundary_parallel``'s job, not plain FCI interpolation) --
-    causing ddt() to differ by O(1) at those points once compared against a
-    real hermes-3 run with actual x-boundary crossings.
+    boundary check (``xend = hi - 1`` here), not on the floored corner
+    index: checking the floored corner instead misclassifies a point like
+    ``t_prime = xend - 0.5`` (floors to corner ``xend - 1 < hi``) as
+    interior, when hermes-3 itself already treats it as a real
+    sheath/wall boundary crossing (``sheath_boundary_parallel``'s job,
+    not plain FCI interpolation) -- invisible on a straight-slab grid
+    where no field line leaves the domain in x, but causing ddt() to
+    differ by O(1) at those points on a real curved grid.
     """
     corner = np.floor(t_prime).astype(np.int64)
     frac = t_prime - corner
@@ -101,14 +94,11 @@ def _corner_and_fraction(t_prime: np.ndarray, lo: int, hi: int, periodic: bool, 
     out_of_domain = (t_prime < lo) | (t_prime > xend)
     # BOUT-dev's own clamp (hermite_spline_xz.cxx) triggers at `i_corn >=
     # xend` (not `>= hi`) and snaps to `xend - 1`, one cell lower than this
-    # function's `hi - 1` -- found 2026-07-06 by observing a curved-grid
-    # ~1e-9 ddt() floor that was 100% correlated with points whose 4-tap
-    # stencil reaches into an x guard cell, even though the guard-cell
-    # *values* themselves were confirmed bit-identical to hermes-3's own.
-    # For `corner == xend` exactly, the old code left it unclamped with its
-    # natural (nonzero) fractional t_x, giving a stencil that reaches two
-    # cells past the last interior point (into two guard cells) instead of
-    # BOUT-dev's clamped one-sided stencil (t_x=1.0, reaching only one).
+    # function's `hi - 1`. For `corner == xend` exactly, leaving it
+    # unclamped with its natural (nonzero) fractional t_x gives a stencil
+    # that reaches two cells past the last interior point (into two guard
+    # cells) instead of BOUT-dev's clamped one-sided stencil (t_x=1.0,
+    # reaching only one).
     frac = np.where(corner >= xend, 1.0, frac)
     frac = np.where(corner < lo, 0.0, frac)
     corner = np.where(corner >= xend, xend - 1, corner)
@@ -205,8 +195,8 @@ def yup(f: jnp.ndarray, transform: FCITransform, monotonic: bool = False) -> jnp
     forward. Values at transform.forward.is_boundary should not be trusted --
     that's sheath_boundary_parallel's job, not this function's.
 
-    ``monotonic``: see ``fci/interpolation.py::apply_fci_interp``'s docstring
-    (task #214) -- ports BOUT-dev's opt-in ``XZMonotonicHermiteSpline``.
+    ``monotonic``: see ``fci/interpolation.py::apply_fci_interp``'s
+    docstring -- ports BOUT-dev's opt-in ``XZMonotonicHermiteSpline``.
     """
     return apply_fci_interp(
         f, transform.forward.gather_idx, transform.forward.weights, monotonic=monotonic

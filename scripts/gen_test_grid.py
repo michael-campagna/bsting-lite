@@ -5,8 +5,7 @@ a library, writes output only under bsting_lite/tests/fixtures/, never into the
 zoidberg checkout itself (see the plan's scope constraint).
 
 Requires a vacuum + finite-beta MGRID pair and a vessel boundary file, e.g.
-the bundled Eos/Helios equilibria under
-/home/mc9352/zoidberg/equilibria_and_shapes/. Finding a valid (start_r,
+a bundled stellarator equilibrium from your own Zoidberg setup. Finding a valid (start_r,
 start_z) seed point inside the plasma for a given vessel is equilibrium
 -specific and not automated here -- pass known-good values.
 

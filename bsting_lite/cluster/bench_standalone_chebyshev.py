@@ -1,15 +1,15 @@
-"""One-off benchmark for task #65: standalone (CG-free) Chebyshev
+"""One-off benchmark: standalone (CG-free) Chebyshev
 semi-iteration (`solve_laplacian_variational_chebyshev`) vs Jacobi-CG
-(task #56) and Chebyshev-preconditioned CG (task #62) -- tests whether
+and Chebyshev-preconditioned CG -- tests whether
 removing CG's own per-iteration vdot-based global reductions (paid on
 every outer iteration regardless of which preconditioner is used) is
 actually a net win on a single A100, given standalone Chebyshev pays a
 real cost in return: no adaptive/residual-driven stopping, so `degree`
-must be chosen generously up front from the *exact* condition number
+must be chosen generously up front from the exact condition number
 (classical Chebyshev semi-iteration error bound), not tuned by
 convergence like CG is.
 
-Also tests whether warm-starting (task #63's finding) lets a *smaller*
+Also tests whether warm-starting lets a smaller
 degree reach the same accuracy, since the recurrence's error contracts
 multiplicatively from x0's own starting error.
 """

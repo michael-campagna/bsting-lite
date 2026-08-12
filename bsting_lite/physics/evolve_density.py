@@ -46,31 +46,22 @@ def evolve_density(
 ) -> jnp.ndarray:
     """ddt(N) for a single species with a prescribed parallel velocity V.
 
-    ``N_up_bndry``/``N_down_bndry``/``V_up_bndry``/``V_down_bndry`` (task
-    #179, 2026-07-28): the same ``sheath_boundary_parallel`` override
-    mechanism ``evolve_pressure.py``/``evolve_momentum.py`` already use --
-    real hermes-3's ``evolve_density.cxx:270``,
+    ``N_up_bndry``/``N_down_bndry``/``V_up_bndry``/``V_down_bndry``: the
+    same ``sheath_boundary_parallel`` override mechanism
+    ``evolve_pressure.py``/``evolve_momentum.py`` already use -- real
+    hermes-3's ``evolve_density.cxx:270``,
     ``N.setBoundaryTo(get<Field3D>(species["density"]))``, re-syncs the
     density field's own boundary from the sheath-corrected value
-    immediately before its own ``FV::Div_par_mod`` advection call --
-    confirmed from source. `physics/rhs.py::_apply_sheath_boundary`
-    already computes the matching override (``overrides[species]
-    ["Nlim_up_bndry"]`` etc.), just never wired it here before.
+    immediately before its own ``FV::Div_par_mod`` advection call.
+    `physics/rhs.py::_apply_sheath_boundary` computes the matching
+    override (``overrides[species]["Nlim_up_bndry"]`` etc.).
 
-    A first attempt at this fix (same day) was tested against real
-    hermes-3 and found to make agreement WORSE, not better -- root-caused
-    to a SEPARATE, previously-undiscovered gap in ``sheath_boundary_
-    parallel.py`` itself: ``limit_free``/``extrapolate_grad_o2`` (feeding
-    ``ion_boundary_values``'s own ``Ni_next``/``Vi_next``) always used
-    their full O2/scaled forms, missing the ``valid()==0`` "double-outer"
-    O1 fallback task #136 had already found and fixed for phi specifically
-    but never extended to the ion-side boundary-value machinery. Fixing
-    THAT (see ``sheath_boundary_parallel.py::limit_free``'s own docstring)
-    took this function's own boundary residual from worse-than-uncorrected
-    down to ~8x better than uncorrected on a real curved-grid reference
-    (`tests/validation_runs/sheath_boundary_electron_zero_current_curved`)
-    -- see PARITY.md's task #179 entry for the full investigation and
-    remaining (much smaller, same-class-as-momentum's) residual.
+    Invariant: this override depends on ``sheath_boundary_parallel.py``'s
+    own ``limit_free``/``extrapolate_grad_o2`` (feeding
+    ``ion_boundary_values``'s own ``Ni_next``/``Vi_next``) correctly
+    applying the ``valid()==0`` "double-outer" O1 fallback -- using the
+    full O2/scaled forms unconditionally there degrades this function's
+    own boundary residual instead of improving it.
     """
     if wave_speed is None:
         wave_speed = jnp.zeros_like(N)
@@ -96,7 +87,7 @@ def evolve_density(
     ddt_N = -advection + source
 
     if low_n_diffuse_perp:
-        # task #177: evolve_density.cxx:319-322 -- "Diffusion which kicks
+        # evolve_density.cxx:319-322 -- "Diffusion which kicks
         # in at very low density, in order to help prevent negative
         # density regions" (real hermes-3's own comment on the sibling
         # low_n_diffuse flag). See operators/perpendicular.py::
@@ -106,7 +97,7 @@ def evolve_density(
         ddt_N = ddt_N + div_perp_lap_fv_index(coeff, N, geometry)
 
     if low_p_diffuse_perp:
-        # task #177 follow-up: evolve_density.cxx:324-326 -- same operator,
+        # evolve_density.cxx:324-326 -- same operator,
         # sibling flag, but the coefficient is pressure-driven instead of
         # density-driven (`floor(P, 1e-3*pressure_floor)`, not N).
         Plim = jnp.maximum(P, 1e-3 * pressure_floor)

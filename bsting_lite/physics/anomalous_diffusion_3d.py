@@ -18,7 +18,7 @@ local ``upwind`` variable that's never reassigned from its initial
 increases in temperature and flow can be produced") notwithstanding, only
 that one term actually gets it.
 
-``use_finite_difference`` (task #151/#152, 2026-07-17) switches every term
+``use_finite_difference`` switches every term
 below from the finite-volume ``dagp``/``div_a_grad_perp_fv`` operator to
 ``Div_a_Grad_perp_curv`` (``operators/perpendicular.py``'s
 ``div_a_grad_perp_curv`` -- a genuinely different, plain-central-difference
@@ -67,15 +67,14 @@ def anomalous_diffusion_3d(
     ``div_a_grad_perp_fv``'s own outermost-guard-row geometric factors
     (``volume`` in particular) are exactly zero, so its output is
     structurally NaN/Inf at those two rows on either x boundary regardless
-    of the input -- the same issue found and fixed for
-    ``physics/relax_potential.py::relax_potential_ddt_phi1`` (task #71),
-    but not previously applied here. Confirmed directly (task #82): with
-    this unmasked, a production-grid run with nonzero anomalous
-    coefficients poisons the density/momentum/energy sources with NaN/Inf
-    from the very first ``rhs()`` call -- diffrax then rejects every step
-    chasing an undefined error norm, which looks exactly like a solver
-    hang but has nothing to do with the Laplacian solve method or Newton's
-    iteration budget. All three returned sources are masked to 0 at the
+    of the input -- the same issue ``physics/relax_potential.py::
+    relax_potential_ddt_phi1`` masks against. Left unmasked, a
+    production-grid run with nonzero anomalous coefficients poisons the
+    density/momentum/energy sources with NaN/Inf from the very first
+    ``rhs()`` call -- diffrax then rejects every step chasing an
+    undefined error norm, which looks exactly like a solver hang but has
+    nothing to do with the Laplacian solve method or Newton's iteration
+    budget. All three returned sources are masked to 0 at the
     same guard rows (same ``jnp.where(boundary_rows, 0.0, ...)``
     convention used throughout this project) regardless of which operator
     produced them.

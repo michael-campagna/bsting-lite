@@ -1,11 +1,11 @@
 """Pseudo-time relaxation method for the electrostatic potential, ported
-from hermes-3's ``relax_potential.cxx`` (task #71) -- a genuine alternative
+from hermes-3's ``relax_potential.cxx`` -- a genuine alternative
 to ``physics/vorticity.py::solve_phi``'s direct Laplacian invert, not
 another discretization of the same instantaneous solve.
 
-Motivation (found while investigating why even the fastest per-call
-Laplacian solve, task #65's standalone Chebyshev, didn't fix the diffrax
-integrator hang on a large grid): the hang isn't really about solve
+Motivation: even the fastest per-call Laplacian solve doesn't fix the
+diffrax integrator hang on a large grid, because the hang isn't really
+about solve
 *speed*, it's about solve *count* -- every solve-based method pays its
 cost on every one of the many nested Newton/GMRES/Kvaerno5-stage/adaptive-
 step evaluations diffrax's implicit integrator needs (``lineax.GMRES``
@@ -61,7 +61,7 @@ def relax_potential_ddt_phi1(
     mxg: int,
     diamagnetic_polarisation: bool = True,
 ) -> jnp.ndarray:
-    """``ddt(phi1)`` (task #71) -- the one new equation this method adds.
+    """``ddt(phi1)`` -- the one new equation this method adds.
 
     ``C`` is ``average_atomic_mass / Bxy**2`` (same convention as every
     other Laplacian method in this project -- see ``physics/vorticity.py::

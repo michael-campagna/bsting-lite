@@ -1,6 +1,6 @@
-"""One-off benchmark script for task #63: measures warm-starting's
-effect on each CG-based Laplacian-solve method (Jacobi-CG task #56,
-multigrid-CG task #60, Chebyshev-CG task #62) -- "dense"/"banded" are
+"""One-off benchmark script: measures warm-starting's
+effect on each CG-based Laplacian-solve method (Jacobi-CG,
+multigrid-CG, Chebyshev-CG) -- "dense"/"banded" are
 direct solves and don't use x0 at all, so they're not included here.
 
 Simulates a realistic "nearby" right-hand side the way successive
@@ -132,7 +132,7 @@ for label, run_dir, grid_name, toroidal_y, norm in CASES:
 
     N_REPEAT = 10
     for name, M in preconditioners.items():
-        maxiter = 20000 if name != "multigrid" else 8000  # matches task #61's own multigrid maxiter
+        maxiter = 20000 if name != "multigrid" else 8000  # matches multigrid's own maxiter
 
         solve_jit = jax.jit(
             lambda x0, mv=matvec_pert, bb=b_pert, MM=M, mi=maxiter: cg_with_count(

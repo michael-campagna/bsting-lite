@@ -103,28 +103,26 @@ def evolve_pressure(
 ) -> jnp.ndarray:
     """ddt(P) for a single species, no ExB/electromagnetic terms.
 
-    ``P_up_bndry``/``P_down_bndry``/``V_up_bndry``/``V_down_bndry`` (task
-    #136, 2026-07-18): the same ``sheath_boundary_parallel`` override
-    mechanism ``evolve_momentum.py`` uses (its own module docstring has the
-    full derivation) -- real hermes-3's ``sheath_boundary_parallel.cxx``
+    ``P_up_bndry``/``P_down_bndry``/``V_up_bndry``/``V_down_bndry``: the
+    same ``sheath_boundary_parallel`` override mechanism
+    ``evolve_momentum.py`` uses (its own module docstring has the full
+    derivation) -- real hermes-3's ``sheath_boundary_parallel.cxx``
     ``setBoundary``s the electron/ion pressure guard cell via the exact same
     ``limitFree`` call as density (``Pe_next``/``Pi_next``), which this
     port's ``_apply_sheath_boundary``/``ion_boundary_values`` already
-    compute (as ``overrides[species]["P_up_bndry"]`` etc.) but, until now,
-    only ever wired into ``evolve_momentum``'s pressure-*gradient* term --
-    never into this function's OWN ``ddt(P)`` (``div_par_mod``'s advection
-    term uses ``P``/``V`` at the boundary too). Found via
-    ``test_electron_matches_hermes3_at_boundary_with_vorticity``, whose
-    pressure check was masked by an earlier momentum-tolerance failure until
-    that was fixed. Gated on ``is_boundary_outer`` here (computed against
-    the NATURAL, uncorrected ``yup``/``ydown`` value at inner-boundary
-    points) rather than passed straight to ``div_par_mod``'s own (wider,
-    ``is_boundary``-gated) override slot -- that generic slot is shared with
-    ``neutral_mixed.py``'s own, differently-scoped wall boundary condition,
-    which must not be restricted to outer-only.
+    compute (as ``overrides[species]["P_up_bndry"]`` etc.) but must also be
+    wired into this function's own ``ddt(P)`` (``div_par_mod``'s advection
+    term uses ``P``/``V`` at the boundary too), not just
+    ``evolve_momentum``'s pressure-gradient term. Gated on
+    ``is_boundary_outer`` here (computed against the natural, uncorrected
+    ``yup``/``ydown`` value at inner-boundary points) rather than passed
+    straight to ``div_par_mod``'s own (wider, ``is_boundary``-gated)
+    override slot -- that generic slot is shared with ``neutral_mixed.py``'s
+    own, differently-scoped wall boundary condition, which must not be
+    restricted to outer-only.
 
-    ``monotonic_thermal_conduction`` (task #214, default False = exact
-    hermes-3 parity): see ``operators/finite_volume.py::
+    ``monotonic_thermal_conduction`` (default False = exact hermes-3
+    parity): see ``operators/finite_volume.py::
     div_par_k_grad_par_mod``'s and ``fci/interpolation.py::
     apply_fci_interp``'s docstrings for the full derivation -- ports
     BOUT-dev's own opt-in monotonic Hermite spline (normally selected via
@@ -169,9 +167,9 @@ def evolve_pressure(
     # interpolating the base-plane g_22/J; see grid/gridfile.py::
     # load_parallel_metric_fields), falling back to that interpolation
     # (a lower-fidelity approximation, invisible only on shear-free grids)
-    # when the grid file doesn't carry them. Found 2026-07-06: using the
-    # interpolation unconditionally left a real ~6e-6/1.2e-6 residual in
-    # ddt(P) on a genuinely curved grid -- see PARITY.md.
+    # when the grid file doesn't carry them. Using the interpolation
+    # unconditionally leaves a real residual in ddt(P) on a genuinely
+    # curved grid.
     if geometry.g_22_up is not None:
         J_up, J_down = geometry.J_up, geometry.J_down
         g22_up, g22_down = geometry.g_22_up, geometry.g_22_down
@@ -206,18 +204,18 @@ def evolve_pressure(
     # but equals -P (a positive restoring push back towards 0) exactly
     # when P < 0. A real, active floor term, not a no-op kept "for
     # exactness" (an earlier, incorrect comment here claimed the latter).
-    # ``pressure_floor_relax_rate`` (task #190 experiment, default 1.0 =
-    # exact hermes-3 behavior): a stronger-than-real-hermes3 multiplier on
-    # this restoring term, tried as a pragmatic stabilizer against the
-    # orthofix-grid electron-pressure runaway -- see PARITY.md. Real
-    # hermes-3's own coefficient (implicitly 1.0) is a fixed, *linear*
+    # ``pressure_floor_relax_rate`` (default 1.0 = exact hermes-3
+    # behavior): a stronger-than-real-hermes3 multiplier on this restoring
+    # term, a pragmatic stabilizer against an electron-pressure runaway on
+    # some grids. Real hermes-3's own coefficient (implicitly 1.0) is a
+    # fixed, linear
     # restoring force (`-P` when P<0), easily overwhelmed by the much
     # larger (order 1e5-1e6) thermal-conduction term driving the runaway;
     # this lets that balance be tipped without touching kappa_par itself.
     ddt_P += pressure_floor_relax_rate * (Nlim * T - P)
 
     if low_n_diffuse_perp:
-        # task #177: evolve_pressure.cxx:381-383 -- "Diffusion which kicks
+        # evolve_pressure.cxx:381-383 -- "Diffusion which kicks
         # in at very low density, in order to help prevent negative
         # density regions" (real hermes-3's own comment on the sibling
         # low_n_diffuse flag). Coefficient is density-driven (not
@@ -227,7 +225,7 @@ def evolve_pressure(
         ddt_P += div_perp_lap_fv_index(coeff, P, geometry)
 
     if low_p_diffuse_perp:
-        # task #177 follow-up: evolve_pressure.cxx:390-393 -- same operator,
+        # evolve_pressure.cxx:390-393 -- same operator,
         # sibling flag, coefficient and target field both pressure-driven
         # (`floor(P, 1e-3*pressure_floor)`, applied to P itself).
         Plim = jnp.maximum(P, 1e-3 * pressure_floor)

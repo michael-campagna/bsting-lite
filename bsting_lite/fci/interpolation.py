@@ -73,7 +73,7 @@ def apply_fci_interp(
     f.reshape(-1). Returns (nx, ny, nz). Pure gather + weighted sum -- no
     Python loops, jit/vmap-safe.
 
-    ``monotonic`` (task #214): ports BOUT-dev's ``XZMonotonicHermiteSpline``
+    ``monotonic``: ports BOUT-dev's ``XZMonotonicHermiteSpline``
     (``hermite_spline_xz.cxx``, opt-in via
     ``mesh:paralleltransform:xzinterpolation:type=monotonichermitespline``,
     NOT the default -- ``hermitespline``, i.e. plain unclamped cubic Hermite,
@@ -81,27 +81,50 @@ def apply_fci_interp(
     runs with unless a config explicitly opts into the monotonic variant).
     Clamps the interpolated value to lie within [min, max] of the 4 taps
     that directly bound the interpolation cell -- exactly BOUT-dev's own
-    fix for "unphysical overshoots" from the plain cubic spline. Found
-    2026-08-09 root-causing a genuine bsting_lite divergence: once a
-    pressure-derived field like ``kappa_par`` is floor-clamped to exactly 0
-    at one isolated grid point (from ``Pfloor = max(P, 0)`` after P
-    fluctuates slightly negative there), the resulting sharp kink in
-    ``kappa_par`` vs y makes the plain (non-monotone) spline's derivative-tap
-    terms overshoot to a wildly wrong-signed interpolated value at nearby
-    landing points (confirmed: ``k_down = -2.0e4`` at one such point, when
-    every real ``kappa_par`` value nearby was >= 0) -- corrupting the
-    parallel-conduction flux with the wrong sign and self-reinforcing the
-    already-negative pressure into a hard divergence. bsting_lite's own
-    solver (Newton-GMRES, no PETSc-SNES-style line search/robustness) has no
-    other defense against this, so this is wired on for kappa_par's own
-    yup/ydown specifically (see physics/rhs.py) rather than left off by
-    default everywhere, matching hermes-3's own scoping of the option to
+    fix for "unphysical overshoots" from the plain cubic spline.
+
+    Invariant: once a pressure-derived field like ``kappa_par`` is
+    floor-clamped to exactly 0 at one isolated grid point (from
+    ``Pfloor = max(P, 0)`` after P fluctuates slightly negative there),
+    the resulting sharp kink in ``kappa_par`` vs y makes the plain
+    (non-monotone) spline's derivative-tap terms overshoot to a wildly
+    wrong-signed interpolated value at nearby landing points --
+    corrupting the parallel-conduction flux with the wrong sign and
+    self-reinforcing the already-negative pressure into a hard
+    divergence. bsting_lite's own solver (Newton-GMRES, no
+    PETSc-SNES-style line search/robustness) has no other defense
+    against this, so this is wired on for kappa_par's own yup/ydown
+    specifically (see physics/rhs.py) rather than left off by default
+    everywhere, matching hermes-3's own scoping of the option to
     mesh-level config rather than a blanket global default.
     """
-    flat = f.reshape(-1)
-    gathered = flat[gather_idx]
-    result = jnp.sum(gathered * weights, axis=-1)
+    # Accumulate tap-by-tap instead of materializing the full (..., 16)
+    # gathered/weighted intermediate arrays. Mathematically identical
+    # (same terms summed, floating-point order differs at the ~1e-16
+    # level, negligible against atol=1e-7/rtol=1e-5 solver tolerances) --
+    # purely a peak-memory fix: at production grid sizes, the vectorized
+    # (..., 16) intermediate alone can be several GiB, enough to exhaust
+    # GPU memory even with on-demand allocation.
+    #
+    # jnp.asarray: geometry.Bxy (grid/geometry.py) is a plain numpy.ndarray
+    # by design -- a closure constant baked into the jitted rhs function,
+    # never itself a traced argument. gather_idx, by contrast, IS a traced
+    # argument (FCIMap is a registered pytree flowing through the jitted
+    # rhs). Indexing a genuine numpy ndarray with a JAX tracer
+    # (`f.reshape(-1)[gather_idx[..., i]]` with `f` still numpy) makes
+    # numpy's fancy-indexing machinery call `__array__()` on the tracer to
+    # materialize it as a concrete index array, which JAX explicitly
+    # forbids under trace -- TracerArrayConversionError. Converting `f` up
+    # front sidesteps the mismatch regardless of which operand arrives as
+    # plain numpy.
+    flat = jnp.asarray(f).reshape(-1)
+    width = gather_idx.shape[-1]
+    result = flat[gather_idx[..., 0]] * weights[..., 0]
+    for i in range(1, width):
+        result = result + flat[gather_idx[..., i]] * weights[..., i]
     if monotonic:
-        corners = gathered[..., _MONOTONIC_CORNER_TAPS]
-        result = jnp.clip(result, jnp.min(corners, axis=-1), jnp.max(corners, axis=-1))
+        corner_vals = jnp.stack(
+            [flat[gather_idx[..., tap]] for tap in _MONOTONIC_CORNER_TAPS], axis=-1
+        )
+        result = jnp.clip(result, jnp.min(corner_vals, axis=-1), jnp.max(corner_vals, axis=-1))
     return result

@@ -1,10 +1,9 @@
 """Batched tridiagonal (Thomas algorithm) solve along the y axis.
 
-Task #197-#199 follow-up: the edge-band Spitzer-Harm thermal runaway
-investigation found parallel (y-direction) resolution matters *more* than
-radial resolution for this instability's numerical severity, and that the
-existing diagonal (Jacobi) preconditioner (``physics.rhs.
-build_thermal_conduction_diagonal``, task #187) -- which discards all
+Parallel (y-direction) resolution matters more than radial resolution
+for the edge-band Spitzer-Harm thermal runaway's numerical severity, and
+the existing diagonal (Jacobi) preconditioner (``physics.rhs.
+build_thermal_conduction_diagonal``) -- which discards all
 y-neighbor coupling -- is exactly the kind of preconditioner known to be
 weak for a diffusive/parabolic operator, since the operator's stiffness
 comes from that coupling, not from the diagonal magnitude alone.

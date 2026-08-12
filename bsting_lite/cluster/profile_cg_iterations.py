@@ -1,7 +1,7 @@
 """Diagnostic script (not a permanent module): measures how many CG
 iterations solve_laplacian_variational's solve actually takes, and how
 much time each iteration costs, at three grid sizes -- to determine
-whether the dense-vs-variational speed gap (task #55/#58) is dominated by
+whether the dense-vs-variational speed gap is dominated by
 iteration *count* (favoring a better preconditioner / sparse-factorization
 approach) or per-iteration *cost* (favoring a hand-coded, non-autodiff
 matvec). jax.scipy.sparse.linalg.cg doesn't report an iteration count
@@ -138,8 +138,8 @@ def main():
     C = 1.0 / geometry.Bxy**2
     profile_one("curved_w7x", Vort, C, geometry)
 
-    # --- large eos grid (synthetic Vort -- no real dump for this grid) ---
-    grid_file = Path("/home/mc9352/zoidberg/equilibria_and_shapes/eos_g2000/eos_fci_close_34_60_64.nc")
+    # --- large stellarator grid (synthetic Vort -- no real dump for this grid) ---
+    grid_file = Path("<path to another curved FCI grid file>")
     norm = Normalization.from_reference_quantities(Tnorm=20.0, Nnorm=5e18, Bnorm=2.5)
     raw_grid = load_raw_grid(grid_file)
     geometry = normalize_geometry(build_geometry(raw_grid, toroidal_y=True), norm)
@@ -150,7 +150,7 @@ def main():
     z = np.linspace(0.0, 2 * np.pi, nz, endpoint=False)[None, None, :]
     Vort = jnp.asarray(0.01 * (0.5 * np.sin(2 * x) + 0.3 * np.cos(y) + 0.2 * np.sin(z)))
     C = 1.0 / geometry.Bxy**2
-    profile_one("eos_large_ny60", Vort, C, geometry, maxiter=20000)
+    profile_one("large_stellarator_ny60", Vort, C, geometry, maxiter=20000)
 
     print("DONE", flush=True)
 

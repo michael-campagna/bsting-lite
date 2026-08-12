@@ -56,30 +56,20 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
         Arakawa-bracket advection term (N/NV/P) plus evolve_momentum's
         parallel electric-field force. (``_apply_exb_drift``)
 
-        **``_apply_sheath_boundary`` runs here too, BEFORE
-        ``_apply_exb_drift`` -- not at step 6 below, where it used to run
-        alone.** Found 2026-07-13 (task #135), the same bug class as 5c-2's
-        own entry above: real hermes-3 writes sheath_boundary_parallel's
-        own boundary-corrected phi guard values back into
-        ``state["fields"]["phi"]`` (``sheath_boundary_parallel.cxx:
-        341-345``), and since ``EvolveMomentum::finally()`` (home of the
-        ExB parallel-force term, ``-Z*N*Grad_par(phi)``) always runs in the
-        scheduler's second pass -- strictly after every component's first
-        pass, including sheath_boundary_parallel's -- it always sees the
-        corrected value there. bsting_lite's `_apply_exb_drift` needs that
-        SAME correction (``physics/sheath_boundary_parallel.py::
-        free_boundary_phi_guard``) threaded into its own ``Grad_par(phi)``
-        (``physics/drifts.py::exb_parallel_force``'s ``phi_up``/
-        ``phi_down`` params) or it silently uses phi's raw, invalid
-        (field-line-left-domain) FCI same-direction interpolation at every
-        boundary point instead -- this was the actual root cause of the
-        "phi already set" branch's long-deferred ~18x/0.8-abs ``ddt(NVe)``
-        boundary discrepancy (never a bug in the electron sheath velocity/
-        phi formulas themselves, which were correct all along). Step 6
-        below still runs ``_apply_sheath_boundary`` as a fallback for
-        configurations with neither ``include_vorticity`` nor
-        ``drift.enable_exb_drift`` (e.g. the always-zero-current branch, no
-        phi to correct anyway).
+        ``_apply_sheath_boundary`` runs here too, before
+        ``_apply_exb_drift``: real hermes-3 writes sheath_boundary_
+        parallel's boundary-corrected phi guard values back into
+        ``state["fields"]["phi"]``, and ``EvolveMomentum::finally()`` (home
+        of the ExB parallel-force term, ``-Z*N*Grad_par(phi)``) always
+        runs in the scheduler's second pass, so it always sees the
+        corrected value. ``_apply_exb_drift`` needs that same correction
+        (``physics/sheath_boundary_parallel.py::free_boundary_phi_guard``)
+        threaded into its own ``Grad_par(phi)`` or it uses phi's raw,
+        invalid (field-line-left-domain) FCI same-direction interpolation
+        at boundary points instead. Step 6 below still runs
+        ``_apply_sheath_boundary`` as a fallback for configurations with
+        neither ``include_vorticity`` nor ``drift.enable_exb_drift`` (no
+        phi to correct there).
     5. collisions: iterates every electron-ion and ion-ion pair, adding
        momentum/energy_source contributions to both species in each pair.
        (``_apply_collisions``)
@@ -106,27 +96,19 @@ electron_force_balance`` expands to -- see component_scheduler.cxx):
         after both. Real hermes-3's own validated component order confirms
         this: ``reactions`` is listed before ``thermal_force,
         electron_viscosity, ion_viscosity`` in every combined-physics
-        BOUT.inp this project has built (e.g. task #115's widest-combo
-        reference). (``_apply_electron_viscosity``, ``_apply_ion_viscosity``)
+        BOUT.inp this project has built. (``_apply_electron_viscosity``,
+        ``_apply_ion_viscosity``)
     5c-2. thermal_conduction (gated per-species by
         ``SpeciesConfig.thermal_conduction``, matching
         ``anomalous_diffusion_3d``'s per-species-not-RunConfig-level
         gating): parallel heat conduction, ``kappa_par = kappa_coefficient *
         Pfloor * tau / AA`` from ``collision_frequency`` -- same complete-
-        collision_frequency requirement as 5c, must also run after 5d.
-        Found 2026-07-13 (task #118): with this step positioned *before*
-        charge_exchange (as it originally was here), kappa_par_h+ was
-        missing charge_exchange's own collision_frequency contribution --
-        confirmed by isolating the exact deficit at a real grid point and
-        finding it matches hydrogen_charge_exchange_same_isotope's own
-        ``ion_rate`` there to 10 significant figures. Real hermes-3 doesn't
-        have this failure mode at all: EvolvePressure's kappa_par is built
-        in the scheduler's second ("finally") pass, which always runs after
-        every component's first ("transform") pass regardless of listed
-        component order, so it never sees a partially-accumulated
-        collision_frequency. bsting_lite's rhs() is a single fixed-order pass
-        (see this module's own docstring), so it must instead get this
-        ordering right explicitly. Stored into
+        collision_frequency requirement as 5c, must run after 5d (real
+        hermes-3 doesn't have this ordering constraint, since
+        EvolvePressure's kappa_par is built in the scheduler's second pass,
+        which always runs after every component's first pass regardless
+        of listed order; bsting_lite's rhs() is a single fixed-order pass,
+        so it must get this ordering right explicitly). Stored into
         ``working[name]["kappa_par"]`` for ``_finally_pass`` to hand to
         ``evolve_pressure``. (``_apply_thermal_conduction``)
     6. sheath_boundary_parallel: computes the boundary-guard overrides
@@ -245,50 +227,38 @@ from bsting_lite.operators.laplacian import (
     factorize_laplacian_variational_banded,
 )
 
-# Task #106/#107/#112: a point comfortably inside the confirmed-safe
-# plateau (epsilon=1 to 1e4, all within ~1% of each other on the real
-# W7-X grid), not epsilon=1.0 itself -- 1.0 was the single best point
-# measured, but it's also close to the ~0.3 edge where stiffness sets in
-# (0.3 already showed rejected steps); 100 keeps essentially all of the
-# same speedup while sitting with two more orders of magnitude of margin
-# from that edge. Confirmed zero rejected steps across a 1000x dt0 range
-# and a 5x trajectory-length range (VORTICITY_SCALING_COMPARISON.md's
-# task #104-#108 sections -- those sweeps covered epsilon=100 directly).
-# No longer user-tunable (task #110) -- exposing a numerically-sensitive
-# knob only one value of which was ever validated added a config surface
-# with no real optionality.
+# Warm-start relaxation rate for the Chebyshev x0 auxiliary field -- a
+# point inside the confirmed-safe plateau (epsilon=1 to 1e4 all within
+# ~1% of each other), away from the ~0.3 edge where stiffness sets in.
+# Not user-tunable: only this value has been validated.
 _CHEBYSHEV_WARM_START_EPSILON = 100.0
 
 RHS = Callable[[float, State, Any], State]
 
 
 class RhsArgs(NamedTuple):
-    """Optional `args` payload for `rhs(t, state, args)` (task #212 follow-
-    up) -- carries the same geometry/transform/fv_geometry/dagp_fv_factors
-    `build_rhs` already closes over, but as genuine traced pytree leaves
-    instead of Python-closure captures.
+    """Optional `args` payload for `rhs(t, state, args)` -- carries the
+    same geometry/transform/fv_geometry/dagp_fv_factors `build_rhs`
+    already closes over, but as genuine traced pytree leaves instead of
+    Python-closure captures.
 
-    Why this exists: `integrate/backward_euler.py::_integrate_segment` must
-    mark `rhs` itself `static_argnames` in its `jax.jit` (a Python callable
-    can't be a traced pytree leaf), so when it traces through `rhs`'s body,
-    every array `rhs` reaches via `build_rhs`'s closure -- not just `state`/
-    `args` -- gets embedded as a literal XLA constant baked into the
-    compiled executable. At bsting_lite's original small validation grids
-    this was harmless (a few tens of MB); at production resolution (e.g.
-    104x90x256, ~19x the point count of the 34x60x64 grid these constants
-    were never large enough to matter at) it reached ~2.5GB of embedded
-    constants and reliably crashed with CUDA_ERROR_ILLEGAL_ADDRESS inside
-    the compiled `jit__integrate_segment` -- a real GPU memory-corruption
-    trigger for pathologically large embedded constants, not a correctness
-    bug at any grid size that worked.
+    Why this exists: `integrate/backward_euler.py::_integrate_segment`
+    must mark `rhs` itself `static_argnames` in its `jax.jit` (a Python
+    callable can't be a traced pytree leaf), so when it traces through
+    `rhs`'s body, every array `rhs` reaches via `build_rhs`'s closure --
+    not just `state`/`args` -- gets embedded as a literal XLA constant
+    baked into the compiled executable. At small grids this is harmless;
+    at production resolution the embedded constants grow large enough to
+    trigger GPU memory corruption (`CUDA_ERROR_ILLEGAL_ADDRESS`) inside
+    the compiled executable.
 
     `rhs`'s body below checks `isinstance(args, RhsArgs)` and, only when
-    true, shadows its four closed-over names with these fields for the rest
-    of that call -- so every one of the ~70 existing `build_rhs(...)` call
-    sites across the parity/unit test suite (which pass `args=None` or
-    something unrelated) keeps hitting the exact original closure-based
-    path, unchanged. Only `cli/run.py`'s production path opts in by
-    constructing one of these and passing it as `integrate(..., args=...)`.
+    true, shadows its four closed-over names with these fields for the
+    rest of that call -- so every other `build_rhs(...)` call site (which
+    passes `args=None` or something unrelated) keeps hitting the original
+    closure-based path, unchanged. Only `cli/run.py`'s production path
+    opts in by constructing one of these and passing it as
+    `integrate(..., args=...)`.
     """
 
     geometry: Geometry
@@ -321,52 +291,37 @@ def _build_working_species(state: State, config: RunConfig) -> Working:
     ``evolve_density.cxx``/``evolve_pressure.cxx``, which is one of the
     first writes to this field, not the only one.
 
-    ``Nlim`` for computing V/T (2026-07-24, diffusion-flow-evolveT
-    diagnosis): both ``evolve_momentum.cxx`` and ``evolve_pressure.cxx``
-    compute their own ``Nlim = floor(getNoBoundary(species["density"]),
-    density_floor)`` -- i.e. from the density BEFORE its own boundary
-    condition is (re-)applied, specifically to avoid dividing by a
-    boundary-overshot guard-cell value. Tried porting that literally (read
-    the ``state`` argument as passed into ``rhs()``, before this module's own
-    ``_apply_x_boundary_conditions`` call) -- confirmed EMPIRICALLY this is a
-    no-op in this port's architecture: ``physics/boundary_x.py``'s
-    differentiated-ddt guard-cell tracking (task #143, "make guard-cell ddt
-    track interior via differentiated BC") means a Dirichlet-BC'd density's
-    guard cell already satisfies the same ``2*value - interior`` relationship
-    continuously through integration, not just when ``_apply_x_boundary_
-    conditions`` (re)computes it -- there is no genuinely "untouched" density
-    anywhere in this pipeline to read instead, unlike real hermes-3's
-    separate solver-state field. Fixed the actual failure mode directly
-    instead: ``jnp.maximum(N, density_floor)`` turns a legitimately large-
-    magnitude but NEGATIVE guard-cell overshoot (e.g. N=-0.8, from a steep
-    Dirichlet BC's linear extrapolation) into a TINY floor value
-    (``density_floor``, e.g. 1e-5) -- correct when N is genuinely near zero,
-    but here it artificially inflates V=NV/Nlim and T=P/Nlim by ~5 orders of
-    magnitude at that one guard cell (confirmed: V~11 and T~-1e5 vs O(1)
-    neighbors), which then poisoned the adjacent interior cells' own fluxes
-    -- confirmed empirically as a genuine, dt-independent (not numerical-CFL)
-    instability on the real diffusion-flow-evolveT/W7-X config, growing from
-    a small perturbation at t~1.3 to a >1e6 blowup by t~2.8. Using
-    ``jnp.abs(N)`` (floored) instead keeps the divisor at the SAME physical
-    magnitude the overshoot itself implies (e.g. 0.8, not 1e-5) -- V/T at
-    that guard cell come out consistent with their real neighbors instead of
-    wildly amplified, without changing anything for the ordinary case
-    (N >= 0, where ``abs(N) == N``)."""
+    ``Nlim`` for computing V/T uses ``jnp.maximum(jnp.abs(N), density_floor)``,
+    not ``jnp.maximum(N, density_floor)``: flooring a negative guard-cell
+    overshoot (e.g. N=-0.8, from a steep Dirichlet BC's linear
+    extrapolation) straight to ``density_floor`` (e.g. 1e-5) inflates
+    V=NV/Nlim and T=P/Nlim by orders of magnitude at that one cell, which
+    then poisons the adjacent interior cells' own fluxes -- a genuine,
+    dt-independent instability. Using ``jnp.abs(N)`` keeps the divisor at
+    the same physical magnitude the overshoot itself implies, without
+    changing the ordinary case (N >= 0, where ``abs(N) == N``)."""
     working: Working = {}
     for sp in config.species_config:
         sp_state = state["species"][sp.name]
         N, NV, P = sp_state["density"], sp_state["momentum"], sp_state["pressure"]
         Nlim = jnp.maximum(jnp.abs(N), sp.density_floor)
+        # sp.density_source/momentum_source/pressure_source are baked at
+        # config-load time from BOUT.inp `source=` expressions, evaluated
+        # against coordinates that are unconditionally float64 and live
+        # outside state/geometry -- cast to N's dtype here so a species
+        # with a spatial `source=` doesn't silently promote its whole
+        # density_source-derived ddt chain back to float64 under
+        # float32_state.
         working[sp.name] = {
             "N": N,
             "NV": NV,
             "P": P,
             "V": NV / (sp.AA * Nlim),
             "T": jnp.maximum(P, 0.0) / Nlim,
-            "density_source": sp.density_source if sp.density_source is not None else 0.0,
-            "momentum_source": sp.momentum_source if sp.momentum_source is not None else 0.0,
+            "density_source": jnp.asarray(sp.density_source, dtype=N.dtype) if sp.density_source is not None else 0.0,
+            "momentum_source": jnp.asarray(sp.momentum_source, dtype=N.dtype) if sp.momentum_source is not None else 0.0,
             "energy_source": 0.0,
-            "pressure_source": sp.pressure_source if sp.pressure_source is not None else 0.0,
+            "pressure_source": jnp.asarray(sp.pressure_source, dtype=N.dtype) if sp.pressure_source is not None else 0.0,
             "collision_frequency": 0.0,
         }
     return working
@@ -414,15 +369,23 @@ def _apply_anomalous_diffusion(
         if sp.anomalous_D is None and sp.anomalous_chi is None and sp.anomalous_nu is None:
             continue
         w = working[sp.name]
+        # Same float64-leak class as _build_working_species' source casts
+        # above -- a spatially-varying anomalous_D/chi/nu= stays float64
+        # outside state/geometry and would otherwise contaminate
+        # density_source, momentum_source, and energy_source together
+        # under float32_state.
+        D = jnp.asarray(sp.anomalous_D, dtype=w["N"].dtype) if sp.anomalous_D is not None else None
+        chi = jnp.asarray(sp.anomalous_chi, dtype=w["N"].dtype) if sp.anomalous_chi is not None else None
+        nu = jnp.asarray(sp.anomalous_nu, dtype=w["N"].dtype) if sp.anomalous_nu is not None else None
         if sp.anomalous_diffusion_z_averaged:
             ds, ms, es = _anomalous_diffusion_z_averaged(
                 w["N"], sp.AA, geometry, T=w["T"], V=w["V"],
-                D=sp.anomalous_D, chi=sp.anomalous_chi, nu=sp.anomalous_nu,
+                D=D, chi=chi, nu=nu,
             )
         elif sp.use_finite_difference:
             ds, ms, es = anomalous_diffusion_3d(
                 w["N"], sp.AA, None, mxg, T=w["T"], V=w["V"],
-                D=sp.anomalous_D, chi=sp.anomalous_chi, nu=sp.anomalous_nu,
+                D=D, chi=chi, nu=nu,
                 use_finite_difference=True, geometry=geometry,
             )
         else:
@@ -433,7 +396,7 @@ def _apply_anomalous_diffusion(
                 )
             ds, ms, es = anomalous_diffusion_3d(
                 w["N"], sp.AA, dagp_fv_factors, mxg, T=w["T"], V=w["V"],
-                D=sp.anomalous_D, chi=sp.anomalous_chi, nu=sp.anomalous_nu,
+                D=D, chi=chi, nu=nu,
             )
         w["density_source"] = w["density_source"] + ds
         w["momentum_source"] = w["momentum_source"] + ms
@@ -470,7 +433,7 @@ def _apply_exb_drift(
     with zero charge, matching every evolve_*'s own ``fabs(charge) > 1e-5``/
     ``Z != 0.0`` guard.
 
-    ``phi_up``/``phi_down`` (optional, task #135): the sheath-boundary-
+    ``phi_up``/``phi_down`` (optional): the sheath-boundary-
     corrected Y-parallel-slice values for ``exb_parallel_force``'s own
     ``Grad_par(phi)`` -- see that function's own docstring and ``rhs.py``'s
     module docstring for why this is needed and how it's computed
@@ -833,7 +796,7 @@ def _apply_thermal_conduction(
     ``collision_frequency``), same ordering constraint as the viscosity
     terms.
 
-    ``kappa_limit_alpha`` (task #188, real default ``-1.0`` = off, matching
+    ``kappa_limit_alpha`` (real default ``-1.0`` = off, matching
     every real FCI/stellarator reference example -- see
     ``SpeciesConfig.kappa_limit_alpha``'s own docstring): a SOLPS-style
     flux limiter, ported from ``evolve_pressure.cxx:417-432`` verbatim --
@@ -965,30 +928,29 @@ def build_thermal_conduction_diagonal(
             k_down = ydown(k, transform)
             N = jnp.maximum(w["N"], 1e-10)
 
-            # Task #214: mask each face's contribution at points where the
+            # Mask each face's contribution at points where the
             # FCI map itself is untrustworthy (transform.forward/backward.
             # is_boundary, via fv_geometry.has_bndry_yup/ydown) -- matching
             # both the real RHS (div_par_k_grad_par_mod's own bndry_flux=
             # False masking, which evolve_pressure.py always passes) and
             # this function's own sibling build_thermal_conduction_
             # tridiagonal (which already masks bcoef_up/bcoef_down the same
-            # way). This one didn't, and the gap was load-bearing: found on
-            # the real Eos production grid, an isolated field-line-tracer
+            # way). Without this mask, an isolated field-line-tracer
             # sentinel anomaly (backward_xt_prime reading -1.0, the *inner*-
             # boundary sentinel, at an X-guard cell that should read the
-            # outer sentinel like its neighbors) makes is_boundary_outer
+            # outer sentinel like its neighbors) can make is_boundary_outer
             # come out False even though is_boundary is True there --
             # is_boundary alone (what has_bndry_ydown actually is) still
             # catches it, so masking here removes the bug. Unmasked, k_down
             # there is interpolated from a field line that lands on the
             # opposite (inner) side of the device, producing a diagonal
-            # entry ~50x any other grid point's (-195 vs O(1)) that poisons
-            # the Newton-GMRES preconditioner right where the real
-            # production run stalls/fails -- while the real ddt(P) at that
-            # exact point is already correctly zero, confirmed directly (a
-            # smooth, unremarkable N/P/T profile there, no actual physics
-            # runaway) -- so this was a preconditioner-only bug, not a
-            # genuine physical instability.
+            # entry orders of magnitude larger than any other grid point's
+            # that poisons the Newton-GMRES preconditioner right where the
+            # real production run stalls/fails -- while the real ddt(P) at
+            # that exact point is already correctly zero (a smooth,
+            # unremarkable N/P/T profile there, no actual physics runaway)
+            # -- so this was a preconditioner-only bug, not a genuine
+            # physical instability.
             flux_up_term = 0.5 * (k + k_up) * fv_geometry.cellarea_yup / (geometry.dy * jnp.sqrt(fv_geometry.g_22_cell_yhigh))
             flux_down_term = 0.5 * (k + k_down) * fv_geometry.cellarea_ydown / (geometry.dy * jnp.sqrt(fv_geometry.g_22_cell_ylow))
             flux_up_term = jnp.where(fv_geometry.has_bndry_yup, 0.0, flux_up_term)
@@ -1262,9 +1224,7 @@ def _apply_sheath_boundary(
     ``overrides`` is ``{species_name: {"Nlim_up_bndry": ..., ...}}`` -- the
     ``evolve_momentum`` ``*_bndry`` kwargs (pressure override consumed by
     evolve_momentum's own pressure_force term, not evolve_pressure -- see
-    its signature). Ions AND electrons both get an entry now (task #128,
-    2026-07-13 -- previously electrons were skipped entirely, and the
-    electron sheath heat-flux energy_source sink wasn't ported at all; see
+    its signature). Ions and electrons both get an entry (see
     physics/sheath_boundary_parallel.py's own module docstring for the
     full phi-branch derivation this implements).
 
@@ -1277,14 +1237,14 @@ def _apply_sheath_boundary(
     the free-boundary branch (``free_boundary_phisheath``, using phi's own
     real FCI-interpolated same-direction neighbor).
 
-    ``phi_up_corrected``/``phi_down_corrected`` (task #135, only non-None
-    when ``phi is not None``): the same boundary-corrected phi guard
-    values real hermes-3 writes back into ``state["fields"]["phi"]``
+    ``phi_up_corrected``/``phi_down_corrected`` (only non-None when ``phi
+    is not None``): the same boundary-corrected phi guard values real
+    hermes-3 writes back into ``state["fields"]["phi"]``
     (``physics/sheath_boundary_parallel.py::free_boundary_phi_guard``) --
     full-shape arrays, natural ``yup``/``ydown`` everywhere except at
-    boundary points. The CALLER must thread these into ``_apply_exb_drift``
+    boundary points. The caller must thread these into ``_apply_exb_drift``
     (its own ``Grad_par(phi)`` term needs them) and must call this function
-    BEFORE ``_apply_exb_drift``, not after -- see this module's own
+    before ``_apply_exb_drift``, not after -- see this module's own
     docstring.
     """
     overrides: dict[str, dict[str, jnp.ndarray]] = {}
@@ -1293,41 +1253,24 @@ def _apply_sheath_boundary(
         return overrides, None, None
 
     we = working[electron.name]
-    # task #176: real hermes-3's own SheathBoundaryParallel::transform()
-    # (sheath_boundary_parallel.cxx:100, and again per-ion-species at
-    # line 158) floors BOTH Ne and every Ni to >=0 right here, at the
-    # point of use -- `Field3D Ne = toFieldAligned(floor(GET_NOBOUNDARY(
-    # Field3D, electrons["density"]), 0.0));` -- before any Bohm-velocity/
-    # ion_sum_term/boundary-value math touches them, regardless of what
-    # the raw (possibly transiently negative, exactly like any PDE solver's
-    # own state can be) density field looks like elsewhere. Found missing
-    # here investigating a real negative Nh+ excursion right next to a
-    # sheath-boundary-crossing cell in a production Helios run
-    # (validation_runs/helios_xpoint_excluded_lite) -- this port previously
-    # fed the raw (unfloored) `w["N"]` directly into ion_sum_term/
-    # ion_boundary_values, letting a small negative excursion feed back
-    # into the sheath flux calculation unprotected, unlike real hermes-3.
-    # (Distinct from `_build_working_species`'s own `jnp.abs(N)`-based
-    # `Nlim` -- that fix targets a different failure mode, a large-
-    # magnitude guard-cell Dirichlet-BC overshoot poisoning the V=NV/Nlim,
-    # T=P/Nlim *ratios*; this floor targets the density *value* itself,
-    # matching hermes-3's `floor(x, 0.0)`, not `abs(x)`.)
+    # Real hermes-3's own SheathBoundaryParallel::transform() floors both
+    # Ne and every Ni to >=0 at the point of use, before any Bohm-velocity/
+    # ion_sum_term/boundary-value math touches them -- unlike
+    # `_build_working_species`'s `jnp.abs(N)`-based `Nlim` (which targets
+    # a different failure mode, a guard-cell overshoot poisoning V/T
+    # ratios), this floors the density value itself, matching hermes-3's
+    # `floor(x, 0.0)`.
     Ne, Te, Pe = jnp.maximum(we["N"], 0.0), we["T"], we["P"]
     Ne_up, Ne_down = yup(Ne, transform), ydown(Ne, transform)
     Te_up, Te_down = yup(Te, transform), ydown(Te, transform)
     Pe_up, Pe_down = yup(Pe, transform), ydown(Pe, transform)
 
-    # task #179 follow-up (2026-07-28): the double-outer (`valid()==0`) O1
-    # fallback -- see sheath_boundary_parallel.py::limit_free's own
-    # docstring for the full derivation. Computed here (unconditionally,
-    # not just inside the `if phi is not None:` branch below, where task
-    # #136 originally introduced it only for phi) since every
+    # The double-outer (`valid()==0`) O1 fallback -- see
+    # sheath_boundary_parallel.py::limit_free's own docstring for the
+    # derivation. Computed here unconditionally (not just inside the
+    # `if phi is not None:` branch below) since every
     # ion_boundary_values/ion_sum_term call below needs it regardless of
-    # whether vorticity is active. Found investigating why evolve_density's
-    # new sheath-boundary override (task #179) made ddt(Nh+) WORSE, not
-    # better: Ni_next/Vi_next/grad_ni/grad_ne always used the O2 form here,
-    # exactly the same gap task #136 already found and fixed for phi, just
-    # never extended to the ion/electron boundary-value machinery itself.
+    # whether vorticity is active.
     double_outer = transform.forward.is_boundary_outer & transform.backward.is_boundary_outer
     valid = ~double_outer
 
@@ -1389,26 +1332,13 @@ def _apply_sheath_boundary(
     phi_down_corrected: jnp.ndarray | None = None
     if phi is not None:
         phi_up, phi_down = yup(phi, transform), ydown(phi, transform)
-        # NOTE (task #135/#136): resolved 2026-07-18. Root cause was NOT the
-        # phi_guard formula itself (the same-direction ``2*phi_this -
-        # companion`` formula below is correct) -- it was applying it at
-        # every ``is_boundary`` point instead of only ``is_boundary_outer``
-        # ones, plus missing the ``valid()==0`` O1 fallback real hermes-3
-        # uses wherever a point's forward AND backward traces both exit
-        # through the outer wall at once (``double_outer`` below). See
-        # ``fci/transform.py``'s ``FCIMap.is_boundary_outer`` docstring for
-        # the full derivation (traced through yboundary_regions.hxx,
-        # fci.cxx's ``FCIMap`` constructor cross-registration loop, and
-        # sheath_boundary_parallel.cxx's own ``extrapolate_grad_o2`` +
-        # ``neumann_o1`` call). This took the boundary max-abs-diff in
-        # ddt(NVe) from 0.214 down to ~2e-4 (test_electron_matches_hermes3_
-        # at_boundary_with_vorticity, all 11 snapshots). An earlier "opposite-
-        # direction yprev" hypothesis (reading BoundaryRegionParIter::{ythis,
-        # yprev} literally) was tested exhaustively first and fully falsified
-        # -- see PARITY.md's sheath_boundary_parallel.cxx entry for that
-        # dead end's own record. (`double_outer` itself is now computed once,
-        # unconditionally, near the top of this function -- see task #179's
-        # own comment there.)
+        # Invariant: free_boundary_phi_guard must be applied only at
+        # ``is_boundary_outer`` points, not every ``is_boundary`` point --
+        # applying it more broadly (or missing the ``valid()==0`` O1
+        # fallback below for points where forward AND backward traces
+        # both exit through the outer wall at once, ``double_outer``)
+        # breaks parity against real hermes-3. See ``fci/transform.py``'s
+        # ``FCIMap.is_boundary_outer`` docstring for the derivation.
         phi_up_corrected = jnp.where(
             transform.forward.is_boundary_outer, free_boundary_phi_guard(phi, phi_up), phi_up,
         )
@@ -1533,8 +1463,8 @@ def _compute_fastest_wave(working: Working, config: RunConfig) -> jnp.ndarray | 
     # against the exactly-zero (v - v_up)/(v - v_down) terms in
     # evolve_momentum's div_par_fvv when the velocity IC is uniformly zero,
     # becomes Inf*0=NaN -- poisoning every species' momentum ddt tangent
-    # and making every implicit step rejected regardless of step size
-    # (confirmed via jax.jvp isolation, task #55). A tiny positive floor
+    # and making every implicit step rejected regardless of step size.
+    # A tiny positive floor
     # keeps sqrt's argument off the singularity without changing the
     # physical fastest_wave value anywhere it matters.
     _, fastest_wave = _sound_speed(species_inputs, temperature_floor=1e-10)
@@ -1635,7 +1565,7 @@ def _finally_pass(
         # ddt(NVh+) from 5.2e-6 to 4.0e-13.
         species_wave_speed = fastest_wave if fastest_wave is not None else jnp.sqrt(w["T"] / sp.AA)
 
-        # task #177 follow-up: real hermes-3's own formula,
+        # Real hermes-3's own formula,
         # `pressure_floor = density_floor * (1./eV)` with `eV = Tnorm`
         # (evolve_density.cxx:54/evolve_momentum.cxx:44/evolve_pressure.
         # cxx:47) -- fully derived from density_floor/Tnorm, not itself a
@@ -1723,7 +1653,7 @@ def _resolve_phi_boundary_value(
     ``"outer"`` -- selects which real grid column (``geometry.mxg`` or
     ``nx-geometry.mxg-1``) ``"sheath"`` mode z-averages Te from.
 
-    ``"relax"`` mode (task #132) reads the CURRENT value of the
+    ``"relax"`` mode reads the current value of the
     ``phi_boundary_inner``/``_outer`` auxiliary State field
     (``physics/state.py::add_phi_boundary_relax`` -- caller's
     responsibility to have added it, same contract as ``add_phi1`` for
@@ -1765,7 +1695,7 @@ def build_rhs(
     rhs(t, state, args). See module docstring for the exact two-pass
     ordering this composes.
 
-    ``freeze_phi_gradient`` (task #187 follow-up): when True, every input
+    ``freeze_phi_gradient``: when True, every input
     fed into the vorticity Laplacian solve (``Vort``, ``pih``, the
     chebyshev warm-start ``x0``, and the phi boundary values) is wrapped in
     ``jax.lax.stop_gradient`` before being handed to ``solve_phi``. This
@@ -1813,8 +1743,8 @@ def build_rhs(
                 C, geometry, bandwidth=config.vorticity_banded_bandwidth,
             )
         elif config.vorticity_laplacian_method in ("chebyshev", "dense_fixed_krylov"):
-            # Matrix-free (task #102), not the dense per-plane eigendecomposition --
-            # that OOMs at this grid's per-plane size (nx*nz), confirmed task #202.
+            # Matrix-free, not the dense per-plane eigendecomposition --
+            # that OOMs at this grid's per-plane size (nx*nz).
             vort_chebyshev_lambda_min, vort_chebyshev_lambda_max = compute_laplacian_eigenvalue_bounds_lanczos(
                 C, geometry, geometry.dx.shape,
             )
@@ -1824,167 +1754,186 @@ def build_rhs(
         geometry: Geometry, transform: FCITransform,
         fv_geometry: FVGeometry, dagp_fv_factors: dict[str, jnp.ndarray] | None,
     ) -> State:
-        # Task #212 follow-up: geometry/transform/fv_geometry/dagp_fv_factors
-        # are ordinary parameters here (not build_rhs's closed-over ones --
-        # see RhsArgs's docstring above and the rhs() wrapper below for why),
+        # geometry/transform/fv_geometry/dagp_fv_factors are ordinary
+        # parameters here (not build_rhs's closed-over ones -- see
+        # RhsArgs's docstring above and the rhs() wrapper below for why),
         # so the rest of this body's references to those names resolve to
-        # *these* parameters via normal Python argument binding. This is
-        # deliberately just a signature change, not a body rewrite: every
-        # line below is unchanged from before this task.
+        # these parameters via normal Python argument binding.
         state = _apply_x_boundary_conditions(state, config, geometry)
         working = _build_working_species(state, config)
-        _resolve_closures(working, config)
-        _apply_anomalous_diffusion(working, config, dagp_fv_factors, geometry.mxg, geometry)
-        if config.drift.enable_diamagnetic_drift:
-            _apply_diamagnetic_drift(working, config, geometry)
+
+        # Closures/anomalous-diffusion/diamagnetic-drift outputs are
+        # computed here but not consumed until _finally_pass at the end
+        # of this function -- one of the longest live ranges in the
+        # pipeline, so a useful jax.checkpoint seam to bound XLA's
+        # buffer-assignment scope against.
+        def _apply_early_terms(working: Working) -> Working:
+            _resolve_closures(working, config)
+            _apply_anomalous_diffusion(working, config, dagp_fv_factors, geometry.mxg, geometry)
+            if config.drift.enable_diamagnetic_drift:
+                _apply_diamagnetic_drift(working, config, geometry)
+            return working
+
+        working = jax.checkpoint(_apply_early_terms)(working)
         phi = None
         Vort = None
         if config.include_vorticity:
-            Vort = state["fields"]["vorticity"]
-            phi_bc_inner_value = _resolve_phi_boundary_value(
-                config.vorticity_phi_boundary_inner, working, config, geometry, "inner", state,
-            )
-            phi_bc_outer_value = _resolve_phi_boundary_value(
-                config.vorticity_phi_boundary_outer, working, config, geometry, "outer", state,
-            )
-            if freeze_phi_gradient:
-                # See build_rhs's own docstring for why: this severs tangent
-                # propagation into solve_phi (a literal ad.Zero, not just a
-                # zero value) so jax.jvp doesn't trace through the adaptive
-                # Chebyshev solve's dynamic while_loop -- only meant for the
-                # preconditioner's diagonal-estimate probes, never the real
-                # Newton residual.
-                Vort = jax.lax.stop_gradient(Vort)
-                phi_bc_inner_value = jax.lax.stop_gradient(phi_bc_inner_value)
-                phi_bc_outer_value = jax.lax.stop_gradient(phi_bc_outer_value)
-            if config.vorticity_laplacian_method == "relax":
-                # phi is a genuinely time-integrated State field here (task
-                # #71, physics/relax_potential.py) -- no solve at all, just
-                # read the current value back. diamagnetic_polarisation is
-                # handled by relax_potential_ddt_phi1's own extra term
-                # (assembled below), not the pi_hat trick the solve-based
-                # methods below use.
-                #
-                # phi1's own guard-cell *values* are reset here (Neumann(0),
-                # matching real hermes-3's own
-                # ``phi1.applyBoundary("neumann")`` before anything reads
-                # it) -- same protective role ``_apply_x_boundary_
-                # conditions`` already plays for N/NV/P at the top of this
-                # function. Needed because div_a_grad_perp_fv's own
-                # outermost-guard-row geometric factors are exactly zero
-                # (confirmed), producing a structural NaN there every call
-                # -- for N/NV/P this is harmless (reset every call before
-                # use, and the finite-volume stencil never reads that far a
-                # guard row anyway), but phi1 has no other reset, so
-                # without this the NaN would otherwise integrate into
-                # State and never get cleaned up.
-                phi1 = apply_x_boundary(
-                    state["fields"]["phi1"], geometry.dx, geometry.mxg, _NEUMANN_0, _NEUMANN_0,
+            # Everything inside _solve_vorticity_phi only reads
+            # `working`/`state`, never mutates them, and produces exactly
+            # two outputs (`phi`, `Vort`) the rest of the function needs --
+            # a clean pure-function jax.checkpoint like _run_finally_pass
+            # below, no working-threading needed. This is the
+            # Laplacian-solve region, the single most expensive block per
+            # call at production scale.
+            def _solve_vorticity_phi(working: Working) -> tuple[jnp.ndarray, jnp.ndarray]:
+                Vort = state["fields"]["vorticity"]
+                phi_bc_inner_value = _resolve_phi_boundary_value(
+                    config.vorticity_phi_boundary_inner, working, config, geometry, "inner", state,
                 )
-                phi = phi1 / config.vorticity_lambda_2
-            elif config.vorticity_laplacian_method == "banded":
-                pih = pi_hat(
-                    [
-                        (working[sp.name]["P"], sp.charge, sp.AA)
-                        for sp in config.species_config
-                        if sp.charge != 0.0
-                    ],
-                    config.vorticity_average_atomic_mass,
-                )
-                phi = solve_phi(
-                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
-                    method="banded", banded_factorization=vort_banded_factorization,
-                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
-                )
-            elif config.vorticity_laplacian_method == "chebyshev":
-                pih = pi_hat(
-                    [
-                        (working[sp.name]["P"], sp.charge, sp.AA)
-                        for sp in config.species_config
-                        if sp.charge != 0.0
-                    ],
-                    config.vorticity_average_atomic_mass,
+                phi_bc_outer_value = _resolve_phi_boundary_value(
+                    config.vorticity_phi_boundary_outer, working, config, geometry, "outer", state,
                 )
                 if freeze_phi_gradient:
-                    # Chebyshev is the one method whose solve is a genuine
-                    # data-dependent jax.lax.while_loop (operators/
-                    # laplacian.py's adaptive iteration) -- the other
-                    # methods (banded/dense/dense_fixed_krylov) are already
-                    # static-length unrolled solves, so freezing their
-                    # inputs would buy nothing and isn't done.
-                    pih = jax.lax.stop_gradient(pih)
-                # Task #104/#110: warm-start x0 from the fast-relaxation
-                # phi_guess auxiliary State field (physics/state.py::
-                # add_phi_guess, seeded once at t=0 by config/loader.py::
-                # seed_chebyshev_warm_start), default on. solve_phi's x0 is
-                # forwarded directly into solve_laplacian_variational_
-                # chebyshev_adaptive, which solves in the phi_plus_pi frame
-                # (phi_plus_pi = phi + pi_hat_field) -- not solve_phi's own
-                # *physical*-phi return value -- so pih must be added back
-                # here or this would silently warm-start from the wrong
-                # value whenever pi_hat_field is non-negligible (confirmed
-                # non-negligible on real data during the original
-                # investigation).
-                chebyshev_x0 = None
-                phi_guess_prev = None
-                if config.vorticity_chebyshev_warm_start:
-                    phi_guess_prev = state["fields"]["phi_guess"]
+                    # See build_rhs's own docstring for why: this severs tangent
+                    # propagation into solve_phi (a literal ad.Zero, not just a
+                    # zero value) so jax.jvp doesn't trace through the adaptive
+                    # Chebyshev solve's dynamic while_loop -- only meant for the
+                    # preconditioner's diagonal-estimate probes, never the real
+                    # Newton residual.
+                    Vort = jax.lax.stop_gradient(Vort)
+                    phi_bc_inner_value = jax.lax.stop_gradient(phi_bc_inner_value)
+                    phi_bc_outer_value = jax.lax.stop_gradient(phi_bc_outer_value)
+                if config.vorticity_laplacian_method == "relax":
+                    # phi is a genuinely time-integrated State field here (task
+                    # #71, physics/relax_potential.py) -- no solve at all, just
+                    # read the current value back. diamagnetic_polarisation is
+                    # handled by relax_potential_ddt_phi1's own extra term
+                    # (assembled below), not the pi_hat trick the solve-based
+                    # methods below use.
+                    #
+                    # phi1's own guard-cell *values* are reset here (Neumann(0),
+                    # matching real hermes-3's own
+                    # ``phi1.applyBoundary("neumann")`` before anything reads
+                    # it) -- same protective role ``_apply_x_boundary_
+                    # conditions`` already plays for N/NV/P at the top of this
+                    # function. Needed because div_a_grad_perp_fv's own
+                    # outermost-guard-row geometric factors are exactly zero
+                    # (confirmed), producing a structural NaN there every call
+                    # -- for N/NV/P this is harmless (reset every call before
+                    # use, and the finite-volume stencil never reads that far a
+                    # guard row anyway), but phi1 has no other reset, so
+                    # without this the NaN would otherwise integrate into
+                    # State and never get cleaned up.
+                    phi1 = apply_x_boundary(
+                        state["fields"]["phi1"], geometry.dx, geometry.mxg, _NEUMANN_0, _NEUMANN_0,
+                    )
+                    phi = phi1 / config.vorticity_lambda_2
+                elif config.vorticity_laplacian_method == "banded":
+                    pih = pi_hat(
+                        [
+                            (working[sp.name]["P"], sp.charge, sp.AA)
+                            for sp in config.species_config
+                            if sp.charge != 0.0
+                        ],
+                        config.vorticity_average_atomic_mass,
+                    )
+                    phi = solve_phi(
+                        Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                        method="banded", banded_factorization=vort_banded_factorization,
+                        dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
+                    )
+                elif config.vorticity_laplacian_method == "chebyshev":
+                    pih = pi_hat(
+                        [
+                            (working[sp.name]["P"], sp.charge, sp.AA)
+                            for sp in config.species_config
+                            if sp.charge != 0.0
+                        ],
+                        config.vorticity_average_atomic_mass,
+                    )
                     if freeze_phi_gradient:
-                        phi_guess_prev = jax.lax.stop_gradient(phi_guess_prev)
-                    chebyshev_x0 = phi_guess_prev + pih
-                phi = solve_phi(
-                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
-                    method="chebyshev", chebyshev_lambda_min=vort_chebyshev_lambda_min,
-                    chebyshev_lambda_max=vort_chebyshev_lambda_max,
-                    chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
-                    chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
-                    chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
-                    x0=chebyshev_x0,
-                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
-                )
-            elif config.vorticity_laplacian_method == "dense_fixed_krylov":
-                pih = pi_hat(
-                    [
-                        (working[sp.name]["P"], sp.charge, sp.AA)
-                        for sp in config.species_config
-                        if sp.charge != 0.0
-                    ],
-                    config.vorticity_average_atomic_mass,
-                )
-                phi = solve_phi(
-                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
-                    method="dense_fixed_krylov", chebyshev_lambda_min=vort_chebyshev_lambda_min,
-                    chebyshev_lambda_max=vort_chebyshev_lambda_max,
-                    chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
-                    chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
-                    chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
-                    dense_fixed_krylov_degree=config.vorticity_dense_fixed_krylov_degree,
-                    dense_fixed_krylov_dim=config.vorticity_dense_fixed_krylov_dim,
-                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
-                )
-            elif config.vorticity_laplacian_method == "dense":
-                pih = pi_hat(
-                    [
-                        (working[sp.name]["P"], sp.charge, sp.AA)
-                        for sp in config.species_config
-                        if sp.charge != 0.0
-                    ],
-                    config.vorticity_average_atomic_mass,
-                )
-                phi = solve_phi(
-                    Vort, pih, geometry, config.vorticity_average_atomic_mass,
-                    factorization=vort_factorization,
-                    tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
-                    restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
-                    dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
-                )
-            else:
-                # RunConfig.validate() already rejects this at config-build
-                # time -- this is defense in depth for a RunConfig built
-                # without going through validate().
-                raise ValueError(
-                    f"Unknown vorticity_laplacian_method={config.vorticity_laplacian_method!r}"
-                )
+                        # Chebyshev is the one method whose solve is a genuine
+                        # data-dependent jax.lax.while_loop (operators/
+                        # laplacian.py's adaptive iteration) -- the other
+                        # methods (banded/dense/dense_fixed_krylov) are already
+                        # static-length unrolled solves, so freezing their
+                        # inputs would buy nothing and isn't done.
+                        pih = jax.lax.stop_gradient(pih)
+                    # Task #104/#110: warm-start x0 from the fast-relaxation
+                    # phi_guess auxiliary State field (physics/state.py::
+                    # add_phi_guess, seeded once at t=0 by config/loader.py::
+                    # seed_chebyshev_warm_start), default on. solve_phi's x0 is
+                    # forwarded directly into solve_laplacian_variational_
+                    # chebyshev_adaptive, which solves in the phi_plus_pi frame
+                    # (phi_plus_pi = phi + pi_hat_field) -- not solve_phi's own
+                    # *physical*-phi return value -- so pih must be added back
+                    # here or this would silently warm-start from the wrong
+                    # value whenever pi_hat_field is non-negligible (confirmed
+                    # non-negligible on real data during the original
+                    # investigation).
+                    chebyshev_x0 = None
+                    phi_guess_prev = None
+                    if config.vorticity_chebyshev_warm_start:
+                        phi_guess_prev = state["fields"]["phi_guess"]
+                        if freeze_phi_gradient:
+                            phi_guess_prev = jax.lax.stop_gradient(phi_guess_prev)
+                        chebyshev_x0 = phi_guess_prev + pih
+                    phi = solve_phi(
+                        Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                        method="chebyshev", chebyshev_lambda_min=vort_chebyshev_lambda_min,
+                        chebyshev_lambda_max=vort_chebyshev_lambda_max,
+                        chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
+                        chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
+                        chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
+                        x0=chebyshev_x0,
+                        dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
+                    )
+                elif config.vorticity_laplacian_method == "dense_fixed_krylov":
+                    pih = pi_hat(
+                        [
+                            (working[sp.name]["P"], sp.charge, sp.AA)
+                            for sp in config.species_config
+                            if sp.charge != 0.0
+                        ],
+                        config.vorticity_average_atomic_mass,
+                    )
+                    phi = solve_phi(
+                        Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                        method="dense_fixed_krylov", chebyshev_lambda_min=vort_chebyshev_lambda_min,
+                        chebyshev_lambda_max=vort_chebyshev_lambda_max,
+                        chebyshev_chunk_degree=config.vorticity_chebyshev_chunk_degree,
+                        chebyshev_max_degree=config.vorticity_chebyshev_max_degree,
+                        chebyshev_tol=config.vorticity_chebyshev_tol, chebyshev_atol=config.vorticity_chebyshev_atol,
+                        dense_fixed_krylov_degree=config.vorticity_dense_fixed_krylov_degree,
+                        dense_fixed_krylov_dim=config.vorticity_dense_fixed_krylov_dim,
+                        dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
+                    )
+                elif config.vorticity_laplacian_method == "dense":
+                    pih = pi_hat(
+                        [
+                            (working[sp.name]["P"], sp.charge, sp.AA)
+                            for sp in config.species_config
+                            if sp.charge != 0.0
+                        ],
+                        config.vorticity_average_atomic_mass,
+                    )
+                    phi = solve_phi(
+                        Vort, pih, geometry, config.vorticity_average_atomic_mass,
+                        factorization=vort_factorization,
+                        tol=config.vorticity_gmres_tol, atol=config.vorticity_gmres_atol,
+                        restart=config.vorticity_gmres_restart, maxiter=config.vorticity_gmres_maxiter,
+                        dirichlet_value_inner=phi_bc_inner_value, dirichlet_value_outer=phi_bc_outer_value,
+                    )
+                else:
+                    # RunConfig.validate() already rejects this at config-build
+                    # time -- this is defense in depth for a RunConfig built
+                    # without going through validate().
+                    raise ValueError(
+                        f"Unknown vorticity_laplacian_method={config.vorticity_laplacian_method!r}"
+                    )
+                return phi, Vort
+
+            phi, Vort = jax.checkpoint(_solve_vorticity_phi)(working)
             overrides, phi_up_corrected, phi_down_corrected = ({}, None, None)
             sheath_boundary_applied = False
             if config.include_sheath_boundary_parallel:
@@ -2016,24 +1965,42 @@ def build_rhs(
             divjdia_total = _apply_vorticity_diamagnetic(working, config, geometry, phi)
             if config.include_sheath_closure:
                 divjextra_total = _apply_sheath_closure(working, config, phi)
-        if config.include_collisions:
-            _apply_collisions(working, config)
-        if config.include_thermal_force:
-            _apply_thermal_force(working, config, geometry, transform)
-        if config.include_ionisation:
-            _apply_ionisation(working, config)
-        if config.include_recombination:
-            _apply_recombination(working, config)
-        if config.include_charge_exchange:
-            _apply_charge_exchange(working, config)
-        if config.include_charge_exchange_cross_isotope:
-            _apply_charge_exchange_cross_isotope(working, config)
-        _apply_fixed_fraction_radiation(working, config, geometry)
-        if config.include_electron_viscosity:
-            _apply_electron_viscosity(working, config, geometry, transform, fv_geometry)
-        if config.include_ion_viscosity:
-            _apply_ion_viscosity(working, config, geometry, transform, fv_geometry)
-        _apply_thermal_conduction(working, config, geometry, transform)
+        # This span computes and holds onto many full-grid intermediates
+        # per species (collision rates, atomic reaction rates,
+        # viscosity/conduction fluxes) that only get consumed once, at
+        # the end, by _finally_pass/_compute_fastest_wave below -- a
+        # dominant contributor to _integrate_segment's compile-time
+        # memory floor. jax.checkpoint here doesn't change any result,
+        # only gives XLA's buffer-assignment a scope boundary to free
+        # this block's own temporaries against. `working` must be
+        # explicitly threaded in/out (reassigned, not mutated-and-
+        # discarded) because jax.checkpoint traces its wrapped function
+        # against a fresh pytree reconstruction of its input each call --
+        # mutating that fresh copy in place is what every _apply_*
+        # function does, but the mutated result only reaches the rest of
+        # _rhs_impl via this call's return value.
+        def _apply_middle_terms(working: Working) -> Working:
+            if config.include_collisions:
+                _apply_collisions(working, config)
+            if config.include_thermal_force:
+                _apply_thermal_force(working, config, geometry, transform)
+            if config.include_ionisation:
+                _apply_ionisation(working, config)
+            if config.include_recombination:
+                _apply_recombination(working, config)
+            if config.include_charge_exchange:
+                _apply_charge_exchange(working, config)
+            if config.include_charge_exchange_cross_isotope:
+                _apply_charge_exchange_cross_isotope(working, config)
+            _apply_fixed_fraction_radiation(working, config, geometry)
+            if config.include_electron_viscosity:
+                _apply_electron_viscosity(working, config, geometry, transform, fv_geometry)
+            if config.include_ion_viscosity:
+                _apply_ion_viscosity(working, config, geometry, transform, fv_geometry)
+            _apply_thermal_conduction(working, config, geometry, transform)
+            return working
+
+        working = jax.checkpoint(_apply_middle_terms)(working)
         if config.include_sheath_boundary_parallel and not sheath_boundary_applied:
             overrides, _, _ = _apply_sheath_boundary(working, config, transform, fv_geometry, phi)
         if config.include_target_recycling:
@@ -2041,9 +2008,25 @@ def build_rhs(
         if config.include_electron_force_balance:
             _apply_electron_force_balance(working, config, geometry, transform)
         fastest_wave = _compute_fastest_wave(working, config)
-        dstate = _finally_pass(
-            working, overrides, fastest_wave, config, geometry, transform, fv_geometry, dagp_fv_factors,
-        )
+        # _finally_pass is already a pure function (working/overrides/
+        # fastest_wave in, dstate out, no mutation), so this needs no
+        # functionalizing wrapper unlike the blocks above. It's the
+        # single largest consumer of `working` (reads every species'
+        # every field to assemble the final ddt State), so its own
+        # internal intermediates are worth the same jax.checkpoint scope
+        # boundary.
+        #
+        # config/geometry/transform/fv_geometry/dagp_fv_factors are
+        # closed over here rather than passed as explicit jax.checkpoint
+        # args: jax.checkpoint, unlike jax.jit, has no static_argnums
+        # escape hatch, and `config` (a plain, unregistered RunConfig
+        # dataclass) can't be flattened into abstract-array tracers.
+        def _run_finally_pass(working: Working) -> State:
+            return _finally_pass(
+                working, overrides, fastest_wave, config, geometry, transform, fv_geometry, dagp_fv_factors,
+            )
+
+        dstate = jax.checkpoint(_run_finally_pass)(working)
         if config.include_vorticity:
             dstate["fields"]["vorticity"] = _compute_ddt_vorticity(
                 working, config, geometry, transform, phi, Vort, divjdia_total, divjextra_total,
@@ -2138,8 +2121,8 @@ def compute_phi_trajectory(geometry: Geometry, config: RunConfig, trajectory: St
     ``config.include_vorticity=True``.
     """
     if config.vorticity_laplacian_method == "relax":
-        # phi1 is already part of the integrated State here (task #71) --
-        # no solve needed at all, just rescale the saved trajectory.
+        # phi1 is already part of the integrated State here -- no solve
+        # needed at all, just rescale the saved trajectory.
         return jnp.asarray(trajectory["fields"]["phi1"]) / config.vorticity_lambda_2
 
     Vort_traj = jnp.asarray(trajectory["fields"]["vorticity"])
@@ -2156,8 +2139,8 @@ def compute_phi_trajectory(geometry: Geometry, config: RunConfig, trajectory: St
             C, geometry, bandwidth=config.vorticity_banded_bandwidth,
         )
     elif config.vorticity_laplacian_method in ("chebyshev", "dense_fixed_krylov"):
-        # Matrix-free (task #102), not the dense per-plane eigendecomposition --
-        # that OOMs at this grid's per-plane size (nx*nz), confirmed task #202.
+        # Matrix-free, not the dense per-plane eigendecomposition --
+        # that OOMs at this grid's per-plane size (nx*nz).
         chebyshev_lambda_min, chebyshev_lambda_max = compute_laplacian_eigenvalue_bounds_lanczos(
             C, geometry, geometry.dx.shape,
         )
@@ -2265,6 +2248,55 @@ def compute_closure_species_trajectory(
         V_traj[sp.name] = NV / (sp.AA * Nlim)
 
     return jax.vmap(_at, in_axes=(0, 0))(N_traj, V_traj)
+
+
+def compute_anomalous_energy_source_trajectory(
+    config: RunConfig, geometry: Geometry, dagp_fv_factors: dict[str, jnp.ndarray] | None, trajectory: State,
+) -> dict[str, jnp.ndarray]:
+    """Recomputes each species' anomalous-diffusion (+ diamagnetic-drift, if
+    enabled) contribution to ``energy_source`` at every saved trajectory
+    snapshot -- the same "not part of ``State``, recompute for the dump"
+    situation ``compute_phi_trajectory``/``compute_closure_species_
+    trajectory`` above already handle, by calling the exact same production
+    code path ``build_rhs``'s own ``_apply_early_terms`` uses
+    (``_build_working_species``, ``_resolve_closures``,
+    ``_apply_anomalous_diffusion``, optionally ``_apply_diamagnetic_drift``,
+    in that order) once per saved snapshot instead of once per RHS
+    evaluation. ``_resolve_closures`` matters here even for a species with
+    no anomalous coefficients of its own: a quasineutral/zero_current
+    species' ``N``/``V`` are frozen initial-condition placeholders in the
+    raw trajectory (see ``compute_closure_species_trajectory``'s own
+    docstring) until this runs, and ``_apply_anomalous_diffusion`` reads
+    ``w["N"]`` for every species with a partner needing it (e.g. a
+    quasineutral electron's ``N`` must equal the real ion density for its
+    own anomalous term to be correct).
+
+    Isolates ONLY these two terms' contribution to ``energy_source``
+    (``working[sp]["energy_source"]`` starts at ``0.0`` in
+    ``_build_working_species``, and nothing else is called here) -- NOT the
+    full ``energy_source`` real hermes-3/bsting_lite's actual ``ddt(P)``
+    sees, which also accumulates collisions/thermal_conduction/sheath/
+    ionisation contributions from later passes in ``build_rhs`` this
+    function deliberately does not call.
+
+    Returns ``{species_name: (nt, nx, ny, nz) array}``, in bsting_lite's own
+    normalized (code) units -- same convention as every other trajectory
+    field; callers apply the usual pressure-rate physical conversion
+    (``QE * Tnorm * Nnorm * Omega_ci``, matching every other pressure
+    source term in this project, e.g. ``config/loader.py``'s
+    ``_SOURCE_NORM["P"]``) themselves.
+    """
+    mxg = geometry.mxg
+
+    def _at(state_t: State) -> dict[str, jnp.ndarray]:
+        working = _build_working_species(state_t, config)
+        _resolve_closures(working, config)
+        _apply_anomalous_diffusion(working, config, dagp_fv_factors, mxg, geometry)
+        if config.drift.enable_diamagnetic_drift:
+            _apply_diamagnetic_drift(working, config, geometry)
+        return {sp.name: working[sp.name]["energy_source"] for sp in config.species_config}
+
+    return jax.vmap(_at)(trajectory)
 
 
 def assert_structure_preserved(rhs: RHS, t: float, state: State, args: Any) -> None:

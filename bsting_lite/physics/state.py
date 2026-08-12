@@ -46,8 +46,8 @@ def add_vorticity(state: State, shape: tuple[int, int, int]) -> State:
 def add_phi1(state: State, shape: tuple[int, int, int]) -> State:
     """``phi1`` -- the rescaled, genuinely time-integrated potential
     (``phi1 = lambda_2 * phi``) used by ``vorticity_laplacian_method=
-    "relax"`` (``physics/relax_potential.py``, task #71, ported from
-    hermes-3's ``relax_potential.cxx``). Only present in ``State`` for
+    "relax"`` (``physics/relax_potential.py``, ported from hermes-3's
+    ``relax_potential.cxx``). Only present in ``State`` for
     that method -- every other method computes ``phi`` fresh each call via
     ``physics/vorticity.py::solve_phi`` instead of carrying it as state."""
     return {**state, "fields": {**state["fields"], "phi1": jnp.zeros(shape)}}
@@ -57,8 +57,8 @@ def add_phi_boundary_relax(state: State, side: str, ny: int) -> State:
     """``phi_boundary_inner``/``phi_boundary_outer`` -- the genuinely
     time-integrated radial (X) boundary VALUE (shape ``(ny,)``, one per
     y-plane, z-constant) for ``vorticity_phi_boundary_inner``/``_outer``'s
-    ``"relax"`` mode (real hermes-3's ``phi_boundary_relax=true``, task
-    #132) -- see ``config/schema.py::PhiBoundaryCondition``'s own docstring
+    ``"relax"`` mode (real hermes-3's ``phi_boundary_relax=true``) --
+    see ``config/schema.py::PhiBoundaryCondition``'s own docstring
     and ``physics/vorticity.py::relax_phi_boundary_ddt``. Only present in
     ``State`` when that side's mode is ``"relax"`` -- every other mode
     computes its boundary value fresh each call
@@ -74,8 +74,8 @@ def add_phi_boundary_relax(state: State, side: str, ny: int) -> State:
 
 def add_phi_guess(state: State, shape: tuple[int, int, int]) -> State:
     """``phi_guess`` -- an auxiliary, fast-relaxing warm-start seed for
-    ``vorticity_laplacian_method="chebyshev"`` (task #104/#110, default on
-    via ``config.vorticity_chebyshev_warm_start``).
+    ``vorticity_laplacian_method="chebyshev"`` (default on via
+    ``config.vorticity_chebyshev_warm_start``).
 
     Not the physical potential itself -- unlike `phi1` (`relax`'s genuine
     state variable, the *only* source of truth for `phi` in that method),
@@ -90,25 +90,24 @@ def add_phi_guess(state: State, shape: tuple[int, int, int]) -> State:
     below instead, which also fills it with a real solve so the first
     `rhs()` call doesn't warm-start from zero.
 
-    Net effect is grid-dependent (see `VORTICITY_SCALING_COMPARISON.md`'s
-    task #104-#108 sections): a real win on large/expensive grids
-    (large W7-X grid, Helios), a consistent ~45-53% slowdown on the small
-    MMS test grid -- set ``config.vorticity_chebyshev_warm_start=False``
+    Net effect is grid-dependent: a real win on large/expensive grids,
+    a consistent slowdown on the small MMS
+    test grid -- set ``config.vorticity_chebyshev_warm_start=False``
     (cold start) if profiling shows a regression on your own grid."""
     return {**state, "fields": {**state["fields"], "phi_guess": jnp.zeros(shape)}}
 
 
 def seed_chebyshev_warm_start(state: State, geometry, config) -> State:
     """Adds ``phi_guess`` to ``state`` and fills it with a real t=0
-    `chebyshev` solve (task #110) -- call once on the initial ``State``
-    before starting integration when
+    `chebyshev` solve -- call once on the initial ``State`` before
+    starting integration when
     ``config.vorticity_laplacian_method == "chebyshev"`` and
     ``config.vorticity_chebyshev_warm_start`` is set; `rhs()` only ever
     relaxes `phi_guess` toward the exact solve from there (see
-    `add_phi_guess`'s own docstring). Seeding with zeros instead (the
-    pre-task-#110 default) would make the very first `rhs()` call solve
-    from zero anyway, at zero extra cost, so this is not required for
-    correctness -- only for warm-starting to actually help from step one."""
+    `add_phi_guess`'s own docstring). Seeding with zeros instead would
+    make the very first `rhs()` call solve from zero anyway, at zero
+    extra cost, so this is not required for correctness -- only for
+    warm-starting to actually help from step one."""
     from bsting_lite.physics.vorticity import pi_hat, solve_phi
 
     shape = state["fields"]["vorticity"].shape

@@ -54,7 +54,11 @@ from bsting_lite.config.schema import RunConfig
 from bsting_lite.fci.transform import FCITransform
 from bsting_lite.grid.geometry import Geometry
 from bsting_lite.grid.gridfile import RawGrid
-from bsting_lite.physics.rhs import compute_closure_species_trajectory, compute_phi_trajectory
+from bsting_lite.physics.rhs import (
+    compute_anomalous_energy_source_trajectory,
+    compute_closure_species_trajectory,
+    compute_phi_trajectory,
+)
 from bsting_lite.physics.state import State
 
 BOUT_VERSION = 5.2  # format-compatibility marker, matches the BOUT-dev version validated against
@@ -189,7 +193,8 @@ _FIELD_KEY_TO_PREFIX = {"density": "N", "momentum": "NV", "pressure": "P"}
 
 
 def _species_fields(
-    run_config: RunConfig, normalization: Normalization, trajectory: State, geometry: Geometry | None = None
+    run_config: RunConfig, normalization: Normalization, trajectory: State, geometry: Geometry | None = None,
+    dagp_fv_factors: dict[str, jnp.ndarray] | None = None,
 ) -> dict[str, xr.DataArray]:
     dims = ("t", "x", "y", "z")
     attrs_base = {"cell_location": "CELL_CENTRE", "direction_y": "Standard", "direction_z": "Standard"}
@@ -219,12 +224,9 @@ def _species_fields(
         # "NV{name}" at all -- EvolveMomentum (the component that registers
         # NV as a solver-integrated variable) is only instantiated for a
         # species with evolve_momentum, and zero_current.cxx's own
-        # outputVars() writes only "V{name}" (confirmed directly against a
-        # real dump: bsting_runs/helios_lowres_beuler_short's Ne/Ve exist,
-        # NVe does not). So "NV{name}" is skipped entirely here for such a
-        # species, rather than inventing a momentum value hermes-3 itself
-        # never produces (an earlier version of this function did exactly
-        # that, found wrong by a user's own review, task #141 follow-up).
+        # outputVars() writes only "V{name}". So "NV{name}" is skipped
+        # entirely here for such a species, rather than inventing a
+        # momentum value hermes-3 itself never produces.
         skip_momentum = closure_V is not None and sp.zero_current
 
         for field_key, prefix in _FIELD_KEY_TO_PREFIX.items():
@@ -349,9 +351,8 @@ def _species_fields(
     # phi, not the same thing as the "phi" diagnostic above, which is
     # recomputed fresh from Vort/pressure every method). Not a real
     # hermes-3 dump variable name/convention -- written purely so a
-    # restart (cli/run.py's restart=true, task #187) can restore this
-    # method's actual state exactly rather than re-deriving an
-    # approximation of it.
+    # restart (cli/run.py's restart=true) can restore this method's
+    # actual state exactly rather than re-deriving an approximation of it.
     phi1 = trajectory.get("fields", {}).get("phi1")
     if phi1 is not None:
         out["phi1"] = xr.DataArray(
@@ -364,6 +365,48 @@ def _species_fields(
                 "long_name": "relax method's time-integrated potential state (lambda_2 * phi)",
             },
         )
+
+    # Anomalous-diffusion (+ diamagnetic-drift) contribution to
+    # energy_source, per species -- see compute_anomalous_energy_source_
+    # trajectory's own docstring for exactly what this does and doesn't
+    # include. Gated on dagp_fv_factors being supplied (callers only pass it
+    # once any species actually declares anomalous coefficients, matching
+    # _apply_anomalous_diffusion's own "skip species with no D/chi/nu set"
+    # guard) so a caller that never threads it through (e.g. an older test
+    # fixture) gets exactly the same output as before this diagnostic
+    # existed, not a crash.
+    if geometry is not None and dagp_fv_factors is not None:
+        anomalous_species = [
+            sp for sp in run_config.species_config
+            if sp.anomalous_D is not None or sp.anomalous_chi is not None or sp.anomalous_nu is not None
+        ]
+        if anomalous_species:
+            energy_source = compute_anomalous_energy_source_trajectory(
+                run_config, geometry, dagp_fv_factors, trajectory,
+            )
+            # Same pressure-rate-to-physical conversion as every other
+            # source term in this project (config/loader.py's
+            # _SOURCE_NORM["P"] = QE * Nnorm * Tnorm * Omega_ci) -- energy_
+            # source has units of d(normalized pressure)/d(normalized time).
+            source_rate_conv = QE * normalization.Tnorm * normalization.Nnorm * normalization.Omega_ci
+            for sp in anomalous_species:
+                out[f"anomalous_energy_source_{sp.name}"] = xr.DataArray(
+                    np.asarray(energy_source[sp.name], dtype="float64"),
+                    dims=dims,
+                    attrs={
+                        **attrs_base,
+                        "source": "bsting_lite",
+                        "species": sp.name,
+                        "conversion": source_rate_conv,
+                        "units": "W m^-3",
+                        "standard_name": "anomalous_energy_source",
+                        "long_name": (
+                            f"{sp.name} anomalous-diffusion (+ diamagnetic-drift if enabled) "
+                            "contribution to energy_source -- NOT the full energy_source "
+                            "(excludes collisions/thermal_conduction/sheath/ionisation)"
+                        ),
+                    },
+                )
     return out
 
 
@@ -379,6 +422,7 @@ def write_bout_dump(
     transform: FCITransform | None = None,
     unlimited_dims: list[str] | None = None,
     dt: float | None = None,
+    dagp_fv_factors: dict[str, jnp.ndarray] | None = None,
 ) -> Path:
     """Write a bsting_lite trajectory as a hermes-3-style ``BOUT.dmp.0.nc``
     (plus copies of BOUT.inp/BOUT.settings) directly into ``out_dir``, so
@@ -394,8 +438,7 @@ def write_bout_dump(
     ``cli/run.py::run()`` already reads ``BOUT.inp`` from (``bout_inp_path =
     data_dir / "BOUT.inp"``) -- writing into a freshly-created ``out_dir /
     "data"`` subfolder here would silently produce a spurious double-nested
-    ``data/data/BOUT.dmp.0.nc`` instead (a real bug this docstring/behavior
-    previously had, found 2026-07-16 from a user's own run directory).
+    ``data/data/BOUT.dmp.0.nc`` instead.
 
     Parameters
     ----------
@@ -417,23 +460,20 @@ def write_bout_dump(
         fixed size and cannot be appended to later. Left ``None`` (fixed-size
         ``t``) for the normal one-shot-writer use (tests, profiling scripts,
         and the final full-trajectory write cli/run.py no longer needs on
-        every output -- see task #195/PARITY.md for why the old
-        every-output-rewrites-everything design was replaced).
+        every output).
     dt :
-        Task #212 follow-up: the integrator's current adaptive step size at
-        this write, if known (``None`` for a fresh t=0 write, before any
-        step has been taken). Persisted as a scalar ``last_dt`` variable so
+        The integrator's current adaptive step size at this write, if
+        known (``None`` for a fresh t=0 write, before any step has been
+        taken). Persisted as a scalar ``last_dt`` variable so
         ``load_restart_state`` can hand it back as ``dt0`` on a
-        ``restart=true`` resume -- without this, every restart (a common,
-        encouraged workflow for time-limited jobs, see task #175/#186)
-        silently re-paid the *entire* ramp-up from ``SolverConfig.dt0``
-        (typically 1e-4) even after backward_euler had already grown ``dt``
-        to order 1-10 by the time the process was interrupted, found while
-        investigating unexpectedly slow production runs (PARITY.md task
-        #212 follow-up) -- backward_euler.py's own within-process segment
-        loop already carries ``dt`` forward correctly between outputs
-        (``integrate()``'s ``dt = float(carry.dt)``); this only fixes the
-        *across-process* (restart) case.
+        ``restart=true`` resume -- without this, every restart silently
+        re-pays the entire ramp-up from ``SolverConfig.dt0`` (typically
+        1e-4) even after backward_euler had already grown ``dt`` to order
+        1-10 by the time the process was interrupted.
+        backward_euler.py's own within-process segment loop already
+        carries ``dt`` forward correctly between outputs (``integrate()``'s
+        ``dt = float(carry.dt)``); this only fixes the across-process
+        (restart) case.
     """
     data_dir = Path(out_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -451,7 +491,9 @@ def write_bout_dump(
     data_vars.update(_mesh_and_topology_scalars(raw_grid))
     data_vars.update(_normalization_scalars(run_config.normalization))
     data_vars.update(_geometry_fields(raw_grid, geometry, transform))
-    data_vars.update(_species_fields(run_config, run_config.normalization, trajectory, geometry))
+    data_vars.update(
+        _species_fields(run_config, run_config.normalization, trajectory, geometry, dagp_fv_factors)
+    )
 
     data_vars["t_array"] = xr.DataArray(
         ts,
@@ -477,14 +519,13 @@ def write_bout_dump(
 
     ds = xr.Dataset(data_vars=data_vars)
     dmp_path = data_dir / "BOUT.dmp.0.nc"
-    # Atomic write: a run killed mid-write (walltime, OOM -- exactly the
-    # scenarios this incremental writer exists for, task #175) would
-    # otherwise leave a truncated/corrupt BOUT.dmp.0.nc if we wrote
-    # directly to the final path. os.replace() is a single filesystem
-    # rename, so the final path always either has the previous complete
-    # write or the new complete write, never a partial one -- needed for
-    # restart=true (task #187) to be able to trust this file always
-    # exists in a valid state to resume from.
+    # Atomic write: a run killed mid-write (walltime, OOM) would otherwise
+    # leave a truncated/corrupt BOUT.dmp.0.nc if we wrote directly to the
+    # final path. os.replace() is a single filesystem rename, so the
+    # final path always either has the previous complete write or the
+    # new complete write, never a partial one -- needed for restart=true
+    # to be able to trust this file always exists in a valid state to
+    # resume from.
     tmp_path = dmp_path.with_suffix(".nc.tmp")
     ds.to_netcdf(tmp_path, unlimited_dims=unlimited_dims)
     os.replace(tmp_path, dmp_path)
@@ -499,14 +540,15 @@ def append_bout_dump_output(
     t: float,
     state: State,
     dt: float | None = None,
+    dagp_fv_factors: dict[str, jnp.ndarray] | None = None,
 ) -> None:
     """Append a single new output to an existing ``BOUT.dmp.0.nc`` (created
     by ``write_bout_dump(..., unlimited_dims=["t"])``) in O(1) time/memory,
-    instead of rebuilding and atomically rewriting the entire trajectory-so-
-    far from scratch (task #195: that older design cost O(n) per output --
-    O(n^2) total across a run -- and its repeated large transient
-    allocations OOM'd a 32G host-memory job at only 60 outputs on the
-    production grid).
+    instead of rebuilding and atomically rewriting the entire
+    trajectory-so-far from scratch -- rebuilding costs O(n) per output
+    (O(n^2) total across a run), whose repeated large transient
+    allocations can exhaust host memory well before a production run
+    finishes.
 
     Only the genuinely time-dependent fields (species N/NV/P/T/V, Vort,
     phi1, phi, t_array/tt/hist_hi/last_dt) are touched -- the static
@@ -520,7 +562,7 @@ def append_bout_dump_output(
     way, accepting the same narrow window). ``sync()`` after every field is
     written minimizes that window rather than eliminating it.
 
-    ``dt`` (task #212 follow-up): see ``write_bout_dump``'s own docstring
+    ``dt``: see ``write_bout_dump``'s own docstring
     for why this is persisted -- ``None`` leaves ``last_dt`` at whatever
     the file creation call wrote (harmless: only the value at the *last*
     append is ever read back by ``load_restart_state``, and cli/run.py
@@ -528,7 +570,9 @@ def append_bout_dump_output(
     """
     dmp_path = Path(dmp_path)
     single_step_trajectory = jtu.tree_map(lambda leaf: jnp.asarray(leaf)[None], state)
-    fields = _species_fields(run_config, run_config.normalization, single_step_trajectory, geometry)
+    fields = _species_fields(
+        run_config, run_config.normalization, single_step_trajectory, geometry, dagp_fv_factors
+    )
 
     with netCDF4.Dataset(dmp_path, "a") as nc:
         t_idx = nc.dimensions["t"].size
@@ -547,10 +591,10 @@ def append_bout_dump_output(
         nc.variables["tt"][...] = np.float64(t)
         nc.variables["hist_hi"][...] = np.int32(t_idx)
         if dt is not None and "last_dt" in nc.variables:
-            # "last_dt" in nc.variables: False for a dump created by
-            # write_bout_dump before this task #212 follow-up added the
-            # variable -- skip rather than KeyError, matching the same
-            # defensive pattern used for `fields` above.
+            # "last_dt" in nc.variables: False for a dump created by an
+            # older write_bout_dump that predates this variable -- skip
+            # rather than KeyError, matching the same defensive pattern
+            # used for `fields` above.
             nc.variables["last_dt"][...] = np.float64(dt)
         nc.sync()
 
@@ -567,7 +611,7 @@ def load_restart_state(
     ``append_bout_dump_output``). ``n_existing`` is also ``ds.sizes["t"]``,
     i.e. it already counts the ``t=0`` entry.
 
-    ``last_dt`` (task #212 follow-up): the adaptive step size backward_euler
+    ``last_dt``: the adaptive step size backward_euler
     had reached by the last write, or ``None`` if the dump predates this
     field (an older bsting_lite version) or is still NaN (a dump whose only
     record is the fresh t=0 write, before any step was ever taken) -- see
@@ -575,12 +619,7 @@ def load_restart_state(
     Callers should use it as ``dt0`` in place of ``SolverConfig.dt0`` when
     given, falling back to the config default otherwise.
 
-    Task #195 follow-up: this used to return the *entire* trajectory as a
-    Python list (``(ts, states)``, one entry per saved output) so
-    ``cli/run.py`` could keep accumulating it in memory and hand the whole
-    thing to ``write_bout_dump`` after every single new output -- see
-    ``append_bout_dump_output``'s own docstring for why that design was
-    replaced. Restarting no longer needs anything but the final state: the
+    This returns only the final state, not the entire trajectory: the
     on-disk file already *is* the full history, and every output from here
     just appends one more record onto it -- reading only the last slice via
     ``.isel(t=-1)`` (lazy: xarray only pulls that one slice off disk, not
@@ -594,8 +633,7 @@ def load_restart_state(
     which needs a distinct ``BOUT.restart.<rank>.nc`` format for reasons
     (per-rank MPI decomposition, configurable dump thinning/precision,
     solver-internal history) that don't apply to bsting_lite's single-
-    process, always-full-precision, warm-start-from-y architecture (see
-    PARITY.md's task #187 entry for the full reasoning).
+    process, always-full-precision, warm-start-from-y architecture.
 
     ``base_state`` -- typically a fresh ``load_initial_state(...)`` result
     -- supplies the field set each species/the ``fields`` dict actually
@@ -619,8 +657,8 @@ def load_restart_state(
         if not nc.dimensions["t"].isunlimited():
             raise RuntimeError(
                 f"{dump_path}: this dump's 't' dimension is fixed-size, not unlimited -- it was "
-                "written by a bsting_lite version before task #195's incremental writer and can't "
-                "be appended to (append_bout_dump_output requires 't' to be unlimited, set at file "
+                "written by an older bsting_lite version and can't be appended to "
+                "(append_bout_dump_output requires 't' to be unlimited, set at file "
                 "creation). restart=true isn't supported against it; start a fresh run instead."
             )
 

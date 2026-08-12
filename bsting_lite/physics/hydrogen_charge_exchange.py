@@ -8,8 +8,8 @@ particle-transfer bookkeeping:
   particle transfer between species (skipped in the real C++ via its own
   ``if ((&atom1 != &atom2) or (&ion1 != &ion2))`` guard), only momentum/
   energy exchange.
-- ``hydrogen_charge_exchange_cross_isotope`` (added 2026-07-13, task
-  #120): the general ``atom1 + ion1 -> ion2 + atom2`` case with four
+- ``hydrogen_charge_exchange_cross_isotope``: the general
+  ``atom1 + ion1 -> ion2 + atom2`` case with four
   *distinct* species (e.g. ``h + d+ -> h+ + d`` -- ``register_cx_hd`` in
   ``hydrogen_charge_exchange.hxx``), which DOES transfer particle density
   between the two isotopes' N (atom1 -> ion2, ion1 -> atom2), in addition

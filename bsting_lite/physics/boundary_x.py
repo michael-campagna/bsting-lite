@@ -2,13 +2,11 @@
 (density/momentum/pressure), ported from BOUT-dev's
 ``include/boundary_standard.hxx``/``src/mesh/boundary_standard.cxx``.
 
-Found missing 2026-07-06 while validating on a real curved, non-orthogonal
-FCI grid (see PARITY.md): bsting_lite had no equivalent of this at all --
-every straight-slab test grid used until then never needed it. On a real
-grid, FCI's 4-point Hermite stencil for points well inside the interior can
-still reach into the x guard cells (field lines shear across x), so these
-have to hold real, physically-meaningful values, not BOUT++'s raw
-``dirichlet(0)`` default.
+On a real curved, non-orthogonal FCI grid, FCI's 4-point Hermite stencil
+for points well inside the interior can still reach into the x guard
+cells (field lines shear across x), so these have to hold real,
+physically-meaningful values, not BOUT++'s raw ``dirichlet(0)`` default
+-- invisible on a straight-slab grid, where this is never exercised.
 
 In BOUT++, x boundary conditions are applied to the *evolved variables*
 (the solver's own state fields) by the ``Solver``, immediately after
@@ -20,9 +18,8 @@ the very start of its own ``rhs()``, before ``_build_working_species``.
 
 Scope: the boundary operators every real FCI/stellarator example in
 hermes-3 actually uses (confirmed by grepping every ``examples/{fci,
-stellarator}/*/BOUT.inp``), plus ``free_o2`` (found needed by hermes-3's
-own ``tests/integrated/2D-vorticity-inversion-fci``, task #151,
-2026-07-16):
+stellarator}/*/BOUT.inp``), plus ``free_o2`` (needed by hermes-3's own
+``tests/integrated/2D-vorticity-inversion-fci``):
 
 - ``dirichlet``/``dirichlet_o2`` -- these are literal synonyms in
   hermes-3's own ``boundary_factory.cxx`` (``add(new BoundaryDirichlet(),
@@ -42,11 +39,10 @@ project's only guard width so far) is implemented; BOUT++'s own formulas
 generalize to other widths but nothing here is exercised at width != 2.
 
 Value convention: hermes-3's boundary value is a `FieldGenerator` that can
-in principle depend on (x, y, z, t); every real example found until task
-#151/#152 (2026-07-17, the real ``2D-*-anomalous-fci`` MMS tests'
-``dirichlet_o2(`Nh+:solution`)``, genuinely z-varying) only ever used a
-plain numeric constant, so ``XBoundaryCondition.value`` was originally a
-plain float. It's now ``float | jnp.ndarray`` -- ``config/boundary_
+in principle depend on (x, y, z, t); most real examples only ever use a
+plain numeric constant, but the real ``2D-*-anomalous-fci`` MMS tests'
+``dirichlet_o2(`Nh+:solution`)`` is genuinely z-varying, so
+``XBoundaryCondition.value`` is ``float | jnp.ndarray`` -- ``config/boundary_
 parser.py::parse_boundary_condition`` returns a plain float whenever the
 expression happens to be spatially uniform (the common case, kept as a
 float rather than a degenerate constant array), and an array (evaluated at
@@ -117,9 +113,8 @@ def _apply_neumann_outer(f: jnp.ndarray, dx: jnp.ndarray, mxg: int, val: float) 
 def _apply_free_o2_inner(f: jnp.ndarray, mxg: int) -> jnp.ndarray:
     # BoundaryFree_O2::apply, CELL_CENTRE, bx=-1: f[xi] = 2*f[xi+1] -
     # f[xi+2], applied sequentially outward from the interior (i=0 then
-    # i=1, each using the PREVIOUS iteration's just-set guard value) --
-    # found 2026-07-16 while porting 2D-vorticity-inversion-fci (task
-    # #151). Closed form for mxg=2: f[mxg-1] = 2*f[mxg] - f[mxg+1];
+    # i=1, each using the PREVIOUS iteration's just-set guard value).
+    # Closed form for mxg=2: f[mxg-1] = 2*f[mxg] - f[mxg+1];
     # f[mxg-2] = 2*f[mxg-1] - f[mxg] = 3*f[mxg] - 2*f[mxg+1] (substituting
     # the just-computed f[mxg-1]). Pure 2nd-order extrapolation, no
     # boundary VALUE at all -- unlike dirichlet/neumann.
@@ -155,8 +150,7 @@ def apply_x_boundary_to_ddt(
     what diffrax integrates, so without this, a guard cell's saved value
     just drifts under whatever raw ``ddt`` the transport operators happen
     to produce there, which is neither the boundary-condition value nor
-    physically meaningful (found 2026-07-16 from a user's own plot
-    comparison against real BSTING).
+    physically meaningful.
 
     Fix: differentiate ``apply_x_boundary``'s own guard-cell formulas with
     respect to time. Every one of them is a *linear, time-invariant-value*

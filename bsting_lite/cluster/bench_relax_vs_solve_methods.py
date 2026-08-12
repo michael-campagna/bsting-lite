@@ -1,4 +1,4 @@
-"""Task #75: profiles the full rhs() call cost across the vorticity/
+"""Profiles the full rhs() call cost across the vorticity/
 potential methods (dense, banded, chebyshev, relax) on the same curved
 W7-X grid -- the fair comparison for "relax", since it has no inner solve
 step at all (a single matvec via dagp instead), so comparing just a
@@ -6,11 +6,6 @@ step at all (a single matvec via dagp instead), so comparing just a
 the way it was for dense-vs-banded-vs-chebyshev. The full rhs() call is
 the right unit: what does one Newton/GMRES/Kvaerno-stage-worth of RHS
 evaluation actually cost with each method.
-
-Updated (task #109, 2026-07-12) to the consolidated 5-method production
-set -- "variational" (superseded by "banded") and its own
-`vorticity_chebyshev_degree` kwarg (already unused by "chebyshev" itself)
-dropped, since RunConfig no longer accepts either.
 """
 
 import time

@@ -16,14 +16,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# SI constants (hermes-3's SI::qe, SI::Mp -- bout/constants.hxx). Found
-# 2026-07-06: this file previously used the newer CODATA-2018 proton mass
-# (1.67262192369e-27), while hermes-3's own SI::Mp (and physics/collisions.py's
-# already-correct local MP constant) use the older value below. The ~1.536e-8
-# relative mismatch between the two constants is an exact match for the
-# "Te/Ne data-provenance" floor documented in PRECISION_AUDIT.md category 5
-# (Cs0/Omega_ci/rho_s0 all derive from MP, so every SI<->normalized
-# round-trip conversion silently carried this error).
+# SI constants (hermes-3's SI::qe, SI::Mp -- bout/constants.hxx). Must
+# match hermes-3's own SI::Mp value below, not the newer CODATA-2018
+# proton mass (1.67262192369e-27) -- Cs0/Omega_ci/rho_s0 all derive from
+# MP, so any mismatch here silently carries through every SI<->normalized
+# round-trip conversion.
 QE = 1.602176634e-19  # elementary charge [C]
 MP = 1.672621898e-27  # proton mass [kg]
 

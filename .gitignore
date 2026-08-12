@@ -6,3 +6,7 @@ build/
 dist/
 .ipynb_checkpoints/
 slurm-*.out
+tests/validation_runs/
+# internal working docs (change log / audit trail) -- not for the public repo
+/PARITY.md
+/PRECISION_AUDIT.md

@@ -48,8 +48,8 @@ def ion_viscosity(
     tau = 1.0 / collision_frequency
     eta = 1.28 * P * tau
     # ion_viscosity.cxx applies `eta.applyBoundary("neumann")` directly to
-    # eta's own x guard cells -- found 2026-07-06, the same bug class as the
-    # Bxy fix in grid/geometry.py: eta's guard cells must NOT be left as the
+    # eta's own x guard cells -- same bug class as the Bxy fix in
+    # grid/geometry.py: eta's guard cells must NOT be left as the
     # naive product of P's and tau's own (already boundary-consistent)
     # guard cells, since neumann(P*tau) != neumann(P)*neumann(tau) in
     # general (linear extrapolation doesn't distribute over a product).
@@ -60,8 +60,7 @@ def ion_viscosity(
     sqrtB = jnp.sqrt(Bxy)
 
     # k = eta/Bxy and f = sqrtB*V must NOT be interpolated as combined
-    # fields -- found 2026-07-06 via direct hermes-3 instrumentation:
-    # BOUT-dev's Field3D operator/ and operator* propagate parallel slices
+    # fields: BOUT-dev's Field3D operator/ and operator* propagate parallel slices
     # as (a/b).yup() = a.yup()/b.yup() (and likewise for *), i.e. dividing/
     # multiplying the *separately interpolated* factors, not interpolating
     # the combined quotient/product. FCI interpolation doesn't commute

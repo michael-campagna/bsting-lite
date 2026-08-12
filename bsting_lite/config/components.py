@@ -100,7 +100,7 @@ REACTION_KIND_TO_FLAG = {
 # table; add a new tuple here, not a new mechanism, when the next one is
 # found.
 #
-# Systematic audit (2026-07-09): real hermes-3's genuine incompatibilities
+# Real hermes-3's genuine incompatibilities
 # come from `include/component.hxx`'s write-once Options tracking --
 # `set()`/`setBoundary()` throw if a state key was already read via the
 # "final"-marking accessors (`get<>()`/`IS_SET` mark both `final` and

@@ -146,7 +146,7 @@ def load_grid_metric_fields(path: str | Path) -> dict[str, np.ndarray] | None:
     files (confirmed in grid/geometry.py's own docstring) and aren't
     checked for here.
 
-    IMPORTANT, found 2026-07-06 (see PARITY.md): the ``forward_``/
+    IMPORTANT: the ``forward_``/
     ``backward_`` companions of these fields are a SEPARATE, genuinely
     different quantity from applying this project's own FCI yup/ydown
     interpolation to these base-plane values -- see
@@ -194,7 +194,7 @@ def load_parallel_metric_fields(
     (``grid/geometry.py::_metric_from_grid_file``), evaluated at the
     forward/backward point instead.
 
-    Non-orthogonality gate, found necessary 2026-07-06: this project's own
+    Non-orthogonality gate, necessary because this project's own
     synthetic straight-slab MMS test grids (generated via
     ``scripts/gen_test_grid.py``'s Zoidberg wrapper, not zoidberg-w7x) turn
     out to carry ``forward_g_11``/``forward_g_33``/etc. values that don't

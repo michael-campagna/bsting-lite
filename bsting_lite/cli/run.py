@@ -20,7 +20,7 @@ command-line override convention (anything else is warned about and
 ignored rather than silently mis-applied, since this project's loader
 does not support the general case).
 
-``restart=true`` (task #187) resumes from this same ``<run_directory>``'s
+``restart=true`` resumes from this same ``<run_directory>``'s
 own already-written ``BOUT.dmp.0.nc`` instead of evaluating ``BOUT.inp``'s
 ``function=`` initial conditions -- matching real hermes-3's own
 command-line convention (``restart=true``), but resuming from this
@@ -40,26 +40,21 @@ hermes-3 run::
 
 Matches real BOUT++/hermes-3's own per-``nout`` dump-write behavior: the
 dump file is updated after *every* output, not only once the whole run
-completes. This is why: a run that fails partway through (Newton
-divergence, a CUDA crash, hitting max_steps) previously left nothing at
-all on disk -- exactly what happened investigating the
-``diffusion-flow-evolveT`` failures this same day (2026-07-24, see
-PARITY.md) before this was added, where the only diagnostic available was
-the printed exception. Now every output already reached before a failure
-stays on disk, and the failure message says which one was last saved. See
+completes -- so a run that fails partway through (Newton divergence, a
+CUDA crash, hitting max_steps) still leaves every output already reached
+on disk, and the failure message says which one was last saved. See
 ``integrate/backward_euler.py``'s and ``integrate/diffrax_backend.py``'s
 own ``on_output`` parameter docstrings for how each backend supports this
 without losing its own step-size continuity between outputs.
 
-Task #195 (2026-08-03): each output is appended directly onto the on-disk
-file (``io/output.py::append_bout_dump_output``) in O(1) time/memory,
-rather than the original design's rebuild-and-atomically-rewrite-the-
-entire-trajectory-so-far on every single output -- that older approach
-cost O(n) per output (O(n^2) total across a run) and its repeated large
-transient allocations OOM'd a 32G host-memory job at only 60 outputs on
-the production grid. Neither this process nor a restart of it needs to
-hold more than the *current* state in memory any more (see
-``io/output.py::load_restart_state``).
+Each output is appended directly onto the on-disk file
+(``io/output.py::append_bout_dump_output``) in O(1) time/memory, rather
+than rebuilding and atomically rewriting the entire trajectory-so-far on
+every single output -- that approach costs O(n) per output (O(n^2)
+total across a run) and its repeated large transient allocations can
+exhaust host memory well before a production-scale run finishes. Neither
+this process nor a restart of it needs to hold more than the current
+state in memory (see ``io/output.py::load_restart_state``).
 """
 
 from __future__ import annotations
@@ -72,6 +67,7 @@ from pathlib import Path
 import diffrax
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from bsting_lite.config.loader import load_bout_inp, load_initial_state, load_run_config
 from bsting_lite.fci.transform import build_fci_transform
@@ -92,7 +88,7 @@ from bsting_lite.physics.state import seed_chebyshev_warm_start
 
 _RECOGNIZED_OVERRIDES = {
     "nout", "timestep", "mesh:file", "vorticity:laplacian_method", "solver:backend", "restart",
-    "debug_steps", "use_rhs_args",
+    "debug_steps", "use_rhs_args", "newton_max_steps", "float32_geometry", "float32_state",
 }
 
 # integrate/interface.py's swappable-backend contract -- see each backend
@@ -150,6 +146,42 @@ def _parse_args(argv: list[str]) -> tuple[Path, dict[str, str]]:
 
 
 
+def _downcast_float64_to_float32(tree):
+    """Cast every float64 leaf in a pytree (Geometry/FCITransform/FVGeometry/
+    dagp_fv_factors) to float32, in place structurally (leaves replaced,
+    containers preserved) via jax.tree_util.tree_map.
+
+    At production scale, the combined geometry + forward/backward FCI
+    interpolation weight tables + dagp_fv face factors are several GiB
+    of read-only float64 arrays that must stay resident for the whole
+    run -- a real contributor to exceeding a single GPU's memory
+    capacity. None of these are the actual evolved physics state (N/NV/P
+    stay float64, untouched) -- they are read-only geometric/
+    interpolation coefficients, and the solver's own atol=1e-7/rtol=1e-5
+    tolerances already sit well within float32's ~1.19e-7 relative
+    precision, so halving their storage here should not measurably
+    change solver behavior. Applied only to objects already fully
+    constructed and normalized (after state0/load_initial_state, so the
+    evolved state itself is never touched by this cast).
+    """
+
+    def _cast(x):
+        # Geometry/FVGeometry fields are plain numpy.ndarray (built via
+        # ordinary numpy arithmetic, not jnp ops) despite being registered
+        # as jax pytrees -- register_dataclass only defines flatten/
+        # unflatten structure, it doesn't convert leaf values. Only
+        # FCITransform's weights (built via jnp.asarray in fci/
+        # transform.py) are genuine jax arrays already. Handle both: the
+        # array TYPE doesn't matter for the eventual GPU memory footprint
+        # (whatever dtype a numpy/jax array has when it becomes a jit
+        # argument is what gets uploaded), only the dtype does.
+        if isinstance(x, (np.ndarray, jnp.ndarray)) and x.dtype == np.float64:
+            return x.astype(np.float32)
+        return x
+
+    return jax.tree_util.tree_map(_cast, tree)
+
+
 def run(data_dir: Path, overrides: dict[str, str]) -> Path:
     bout_inp_path = data_dir / "BOUT.inp"
     if not bout_inp_path.exists():
@@ -202,9 +234,9 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
 
     state0 = load_initial_state(bout_inp_path, raw_grid, run_config, geometry)
 
-    # restart=true (task #187): resume from this run directory's own
-    # existing BOUT.dmp.0.nc instead of BOUT.inp's function= initial
-    # conditions. No separate restart-file format needed -- see
+    # restart=true: resume from this run directory's own existing
+    # BOUT.dmp.0.nc instead of BOUT.inp's function= initial conditions.
+    # No separate restart-file format needed -- see
     # load_restart_state's own docstring for why bsting_lite's existing
     # dump (unlike real BOUT++'s BOUT.restart.<rank>.nc) is already
     # sufficient. state0 here still supplies the correct field set per
@@ -213,9 +245,13 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
     # so this must run *before* the restart branch, not after.
     restart = overrides.get("restart", "false").strip().lower() in ("true", "1", "yes")
     debug_steps = overrides.get("debug_steps", "false").strip().lower() in ("true", "1", "yes")
-    # Task #212 follow-up: default False -- see the RhsArgs construction
-    # below for why this must stay opt-in rather than unconditional.
+    # Default False -- see the RhsArgs construction below for why this
+    # must stay opt-in rather than unconditional.
     use_rhs_args = overrides.get("use_rhs_args", "false").strip().lower() in ("true", "1", "yes")
+    # Exposes backward_euler's own newton_max_steps default (50,
+    # integrate()'s own kwarg default) as a CLI override, for tuning the
+    # per-attempt Newton budget against a given grid's stiffness.
+    newton_max_steps = int(overrides.get("newton_max_steps", "50"))
     t0 = 0.0
     n_pre_existing = 0
     restart_dt: float | None = None
@@ -237,30 +273,53 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
     ):
         state0 = seed_chebyshev_warm_start(state0, geometry, run_config)
 
+    # Opt-in float32 downcast of the read-only geometry/FCI/dagp_fv
+    # tables -- see _downcast_float64_to_float32's own docstring. Applied
+    # here, after
+    # state0 is fully finalized (function= IC or restart-loaded), so the
+    # evolved physics state is never affected -- only these already-built,
+    # already-normalized static objects are touched.
+    float32_geometry = overrides.get("float32_geometry", "false").strip().lower() in ("true", "1", "yes")
+    if float32_geometry:
+        geometry = _downcast_float64_to_float32(geometry)
+        transform = _downcast_float64_to_float32(transform)
+        fv_geometry = _downcast_float64_to_float32(fv_geometry)
+        dagp_fv_factors = _downcast_float64_to_float32(dagp_fv_factors)
+
+    # Higher risk than float32_geometry above: downcasts the actual
+    # evolved state (N/NV/P per species, vorticity/phi1/phi_guess) to
+    # float32 too, not just read-only geometry/FCI tables -- a compile-
+    # time buffer-assignment dump at production scale showed the
+    # temp_size memory floor is dominated by many simultaneously-live
+    # f64 arrays throughout the RHS pipeline (fluxes/sources/conduction
+    # terms per species), so halving every one of those roughly halves
+    # that footprint. Unlike float32_geometry (read-only coefficients
+    # only), this changes the actual solve's numerics: with atol=1e-7
+    # sitting right at float32's ~1.19e-7 relative-precision floor,
+    # GMRES/Newton convergence behavior can plausibly change (not just
+    # wall-clock/iteration counts) -- validate against a known-good
+    # float64 trajectory before trusting output from a float32_state run.
+    float32_state = overrides.get("float32_state", "false").strip().lower() in ("true", "1", "yes")
+    if float32_state:
+        state0 = _downcast_float64_to_float32(state0)
+
     t_setup0 = time.time()
     rhs = build_rhs(geometry, transform, fv_geometry, run_config, dagp_fv_factors=dagp_fv_factors)
-    # Task #212 follow-up: pass geometry/transform/fv_geometry/dagp_fv_factors
-    # through `args` (RhsArgs) rather than relying on build_rhs's own
-    # closure -- see RhsArgs's docstring in physics/rhs.py. Needed because
+    # Pass geometry/transform/fv_geometry/dagp_fv_factors through `args`
+    # (RhsArgs) rather than relying on build_rhs's own closure -- see
+    # RhsArgs's docstring in physics/rhs.py. Needed because
     # integrate/backward_euler.py's _integrate_segment must mark `rhs`
     # static in its jax.jit (a callable can't be a traced pytree leaf), so
     # anything rhs only reaches via closure gets embedded as a literal XLA
-    # constant; at production resolution (104x90x256) that reached ~2.5GB
-    # and crashed with CUDA_ERROR_ILLEGAL_ADDRESS. Passing them as `args`
-    # instead makes them genuine traced inputs.
+    # constant; at large enough grid resolution that can grow to gigabytes
+    # and trigger GPU memory corruption. Passing them as `args` instead
+    # makes them genuine traced inputs.
     #
-    # Kept opt-in (use_rhs_args=true), not unconditional: a direct
-    # microbenchmark on the small (34x60x64) canonical Helios setup found
-    # the traced path costs a real ~1.74x per rhs() call (1.037ms closure
-    # vs 1.804ms traced) even though it compiles ~4x *faster* (3.6s vs
-    # 14.1s) -- there's less for XLA to constant-fold when geometry isn't a
-    # literal. That per-call tax is real but far too small to be the
-    # dominant driver of the much larger (order-60x) slowdowns seen on
-    # genuinely stiff/large-grid runs; those trace to real step-count
-    # growth (grid-geometry artifacts, resolution scaling), not this. Since
-    # only grids large enough to blow the embedded-constant budget (found
-    # at 104x90x256) actually need this fix, smaller runs keep the faster
-    # closure-only path (args=None) by default.
+    # Kept opt-in (use_rhs_args=true), not unconditional: the traced path
+    # has a real per-rhs()-call cost (more work for XLA since geometry
+    # isn't a compile-time literal) even though it compiles faster, so
+    # smaller grids -- for which the embedded-constant budget was never a
+    # problem -- keep the faster closure-only path (args=None) by default.
     rhs_args = None
     if use_rhs_args:
         rhs_args = RhsArgs(
@@ -268,17 +327,17 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
         )
     jax.block_until_ready(rhs(t0, state0, rhs_args))
     # Exact, physics-informed diagonal for backward_euler's Jacobi
-    # preconditioner (task #187 follow-up) -- targets specifically the
-    # parallel thermal-conduction term (real production runs' identified
-    # stiffness driver), not a generic whole-RHS estimate. See
+    # preconditioner -- targets specifically the parallel thermal-
+    # conduction term (real production runs' identified stiffness
+    # driver), not a generic whole-RHS estimate. See
     # build_thermal_conduction_diagonal's own docstring for why: a generic
-    # Hutchinson stochastic estimate over the whole RHS was found to make
-    # convergence *worse* than no preconditioning at all on a real
+    # Hutchinson stochastic estimate over the whole RHS can make
+    # convergence worse than no preconditioning at all on a real
     # production-scale state.
-    # Task #200: precondition_mode="tridiagonal" instead solves the
-    # linearized parallel-conduction Jacobian's y-neighbor coupling
-    # directly (a per-(x,z)-pencil tridiagonal solve), rather than
-    # discarding it the way the diagonal estimator above does -- see
+    # precondition_mode="tridiagonal" instead solves the linearized
+    # parallel-conduction Jacobian's y-neighbor coupling directly (a
+    # per-(x,z)-pencil tridiagonal solve), rather than discarding it the
+    # way the diagonal estimator above does -- see
     # build_thermal_conduction_tridiagonal's own docstring. Mutually
     # exclusive with precondition_diagonal_fn (both target the same
     # leaves); precondition_tridiagonal_fn takes priority in
@@ -305,8 +364,8 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
     backend = run_config.solver.backend
     integrate = _BACKENDS[backend]
 
-    # Task #195: each output is appended directly onto the on-disk dump in
-    # O(1) time/memory (io/output.py::append_bout_dump_output) instead of
+    # Each output is appended directly onto the on-disk dump in O(1)
+    # time/memory (io/output.py::append_bout_dump_output) instead of
     # rebuilding+rewriting the whole trajectory-so-far every call -- see
     # this module's own docstring above and that function's docstring for
     # why. A fresh (non-restart) run has nothing on disk yet, so the file
@@ -320,7 +379,7 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
             data_dir, run_config=run_config, raw_grid=raw_grid, geometry=geometry,
             bout_inp_path=bout_inp_path, ts=jnp.asarray([t0]),
             trajectory=jax.tree_util.tree_map(lambda leaf: jnp.asarray(leaf)[None], state0),
-            transform=transform, unlimited_dims=["t"],
+            transform=transform, unlimited_dims=["t"], dagp_fv_factors=dagp_fv_factors,
         )
     dmp_path_holder: list[Path] = [dmp_path]
     last_written_t_holder: list[float] = [t0]
@@ -328,20 +387,21 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
     n_written_holder = [0]
 
     def _on_output(t: float, y, dt: float | None = None) -> None:
-        # `dt` (task #212 follow-up): only backward_euler's own integrate()
-        # passes this (diffrax's call site still uses the original 2-arg
-        # form, so this stays None there, which append_bout_dump_output
-        # already treats as "leave last_dt as whatever it already was").
+        # `dt`: only backward_euler's own integrate() passes this
+        # (diffrax's call site still uses the original 2-arg form, so
+        # this stays None there, which append_bout_dump_output already
+        # treats as "leave last_dt as whatever it already was").
         append_bout_dump_output(
             dmp_path_holder[0], run_config=run_config, geometry=geometry, t=t, state=y, dt=dt,
+            dagp_fv_factors=dagp_fv_factors,
         )
         last_written_t_holder[0] = float(t)
         n_written_holder[0] += 1
         print(f"bsting_lite: output {n_written_holder[0]}/{nout} at t={t:.6e} written to {dmp_path_holder[0]}")
 
-    # Task #212 follow-up: on a restart=true resume, prefer the dt
-    # backward_euler had actually reached over SolverConfig.dt0 (typically
-    # 1e-4) -- see load_restart_state's own `last_dt` docstring for why a
+    # On a restart=true resume, prefer the dt backward_euler had actually
+    # reached over SolverConfig.dt0 (typically 1e-4) -- see
+    # load_restart_state's own `last_dt` docstring for why a
     # restart otherwise silently re-pays the entire ramp-up from scratch
     # every time, even after dt had already grown to order 1-10.
     effective_dt0 = restart_dt if restart_dt is not None else run_config.solver.dt0
@@ -357,12 +417,12 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
                 max_steps=run_config.solver.max_steps,
                 saveat=diffrax.SaveAt(ts=t_targets),
                 on_output=_on_output,
-                # task #213 follow-up: this CLI already persists every
-                # output incrementally via _on_output (task #175) and never
-                # reads sol.ys/sol.ts below (only sol.stats) -- retaining
-                # the full in-memory trajectory on top of that accumulates
-                # real GPU memory linearly with output count for no reason,
-                # see integrate()'s own return_trajectory docstring.
+                # This CLI already persists every output incrementally via
+                # _on_output and never reads sol.ys/sol.ts below (only
+                # sol.stats) -- retaining the full in-memory trajectory on
+                # top of that accumulates real GPU memory linearly with
+                # output count for no reason, see integrate()'s own
+                # return_trajectory docstring.
                 return_trajectory=False,
             )
         else:
@@ -371,6 +431,7 @@ def run(data_dir: Path, overrides: dict[str, str]) -> Path:
                 args=rhs_args,
                 rtol=run_config.solver.rtol, atol=run_config.solver.atol,
                 max_steps=run_config.solver.max_steps,
+                newton_max_steps=newton_max_steps,
                 saveat=t_targets,
                 on_output=_on_output,
                 precondition=run_config.solver.precondition,

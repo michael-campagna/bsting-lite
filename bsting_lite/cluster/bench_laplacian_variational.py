@@ -1,11 +1,9 @@
-"""One-off benchmark script for task #58/#61/#62: dense (factorized) vs
-variational (Jacobi-preconditioned CG) vs banded Cholesky (task #59) vs
-multigrid-preconditioned CG (task #60) vs Chebyshev-preconditioned CG
-(task #62) Laplacian-invert timing at two grid resolutions, on real GPU
-hardware (matching this project's own convention that performance
-numbers come from real SLURM GPU runs, not CPU). Not a permanent module
--- run via bsting_lite/cluster/run_gpu.sbatch or srun, see PARITY.md's
-task #55/#58/#59/#60/#61/#62 entries for the recorded results.
+"""One-off benchmark script: dense (factorized) vs variational
+(Jacobi-preconditioned CG) vs banded Cholesky vs multigrid-preconditioned
+CG vs Chebyshev-preconditioned CG Laplacian-invert timing at two grid
+resolutions, on real GPU hardware (matching this project's own convention
+that performance numbers come from real SLURM GPU runs, not CPU). Not a
+permanent module -- run via bsting_lite/cluster/run_gpu.sbatch or srun.
 """
 
 import time
@@ -100,7 +98,7 @@ for label, run_dir, grid_name, toroidal_y, norm in CASES:
 
     log(f"  warm per-call speedup (dense/variational): {dense_per_call / var_per_call:.3f}x")
 
-    # --- banded Cholesky (task #59) ---
+    # --- banded Cholesky ---
     t0 = time.time()
     banded_factorization = factorize_laplacian_variational_banded(C, geometry)
     jax.block_until_ready(banded_factorization.Lpacked)
@@ -122,7 +120,7 @@ for label, run_dir, grid_name, toroidal_y, norm in CASES:
     log(f"  banded: per-call solve (jitted, warm, after factorization) = {banded_per_call * 1000:.4f}ms")
     log(f"  warm per-call speedup (dense/banded): {dense_per_call / banded_per_call:.3f}x")
 
-    # --- multigrid-preconditioned CG (task #60) ---
+    # --- multigrid-preconditioned CG ---
     C_arr = 1.0 / geometry.Bxy**2
     t0 = time.time()
     mg_preconditioner = build_multigrid_preconditioner(C, geometry, Vort.shape, max_level=1, n_smooth=2)
@@ -141,7 +139,7 @@ for label, run_dir, grid_name, toroidal_y, norm in CASES:
     t1 = time.time()
     log(f"  multigrid: first call (compile+solve) = {t1 - t0:.4f}s")
 
-    n_repeat_mg = 3  # multigrid is drastically slower than everything else -- see task #60/#61
+    n_repeat_mg = 3  # multigrid is drastically slower than everything else
     t0 = time.time()
     for _ in range(n_repeat_mg):
         phi_mg = solve_mg_jit(Vort)
@@ -151,7 +149,7 @@ for label, run_dir, grid_name, toroidal_y, norm in CASES:
     log(f"  multigrid: per-call solve (jitted, warm, n={n_repeat_mg}) = {mg_per_call * 1000:.4f}ms")
     log(f"  warm per-call speedup (dense/multigrid): {dense_per_call / mg_per_call:.3f}x")
 
-    # --- Chebyshev-preconditioned CG (task #62) ---
+    # --- Chebyshev-preconditioned CG ---
     t0 = time.time()
     cheb_preconditioner = build_chebyshev_preconditioner(C, geometry, Vort.shape, degree=20)
     jax.block_until_ready(cheb_preconditioner(pih))

@@ -305,7 +305,7 @@ def dagp_fv_factors_from_geometry(geometry: Geometry) -> dict[str, jnp.ndarray]:
     already trusts ``Bxy`` from the file rather than re-deriving it.
 
     Investigated on both a flat (straight-slab MMS, g11=g33=J=1, g13=0) and
-    a real curved stellarator grid (Helios, nx=128 ny=60 nz=512): this
+    a real curved stellarator grid: this
     formula does *not* match Zoidberg's own dagp_fv_XX/XZ/ZX/ZZ, and the
     mismatch is a real algorithmic difference, not a missing normalization
     constant -- confirmed by reading ``stencil_dagp_fv.py``, which computes
@@ -315,9 +315,8 @@ def dagp_fv_factors_from_geometry(geometry: Geometry) -> dict[str, jnp.ndarray]:
     integration per face, and a per-face 2x2 linear solve for the flux
     coefficients -- not a metric tensor evaluated at cell centres. The two
     only agree in the continuum limit, not on any grid actually used in
-    practice (on Helios the ratio between this formula and Zoidberg's own
-    values holds suspiciously *constant* -- ~4.1x for XX, ~2.05x for
-    XZ/ZX, ~0.26x for ZZ -- across seven orders of magnitude of metric
+    practice (the ratio between this formula and Zoidberg's own values
+    holds suspiciously constant across many orders of magnitude of metric
     variation, ruling out a curvature-dependent error and pointing at a
     structurally different construction instead). Exactly matching
     Zoidberg would mean re-implementing its spline+boundary-integration
@@ -429,35 +428,28 @@ def bracket_std(f: jnp.ndarray, g: jnp.ndarray, dx: jnp.ndarray, dz: jnp.ndarray
     what ``bracket(f, g)`` resolves to when no ``BRACKET_METHOD`` is passed
     at all): ``b0xGrad_dot_Grad(f, g) / Bxy``.
 
-    Found 2026-07-06: ``vorticity.cxx``'s diamagnetic energy_source term
+    ``vorticity.cxx``'s diamagnetic energy_source term
     (``physics/vorticity.py::diamagnetic_energy_source``) calls hermes-3's
-    ``bracket(logB, phi)`` with *no* explicit method argument, unlike the
+    ``bracket(logB, phi)`` with no explicit method argument, unlike the
     adjacent ``DivJdia_species`` term which explicitly requests
     ``BRACKET_ARAKAWA`` -- so the two terms use genuinely different
     discretizations.
 
     ``b0xGrad_dot_Grad(f, g)``, for FCI's g12=g23=0 convention, is
     ``VDDX(vx, g) + VDDZ(vz, g)``, where
-    ``vx = g_22*df/dz``, ``vz = -g_22*df/dx`` (both plain *central*
+    ``vx = g_22*df/dz``, ``vz = -g_22*df/dx`` (both plain central
     differences -- ``DDX``/``DDZ``'s default method is ``"C2"``), combined
-    with ``g``'s own derivative via ``VDDX(vx, g)``/``VDDZ(vz, g)`` -- and
-    *not* via a plain central difference. ``VDDX``/``VDDZ``'s default
+    with ``g``'s own derivative via ``VDDX(vx, g)``/``VDDZ(vz, g)`` --
+    not via a plain central difference. ``VDDX``/``VDDZ``'s default
     method is ``"U1"``, first-order upwind (``deriv_store.hxx``:
-    ``{DERIV::Upwind, "U1"}`` -- confirmed by reading
-    ``index_derivs.cxx::VDDX_U1``: ``vc>=0 ? vc*(f.c-f.m) : vc*(f.p-f.c)``,
-    a direction-dependent *one-sided* difference, not
-    ``vc*0.5*(f.p-f.m)``). An earlier version of this function used a plain
-    central difference for this combination -- matched hermes-3 well in the
-    deep interior (where truncation error is small regardless of scheme)
-    but left a systematic, boundary-localized residual (worse near the
-    x-boundaries, where this grid's spacing is coarser -- consistent with
-    first-order-vs-second-order truncation error, not a remaining formula
-    bug) that a central-vs-upwind cancellation-correlation check ruled out
-    as being caused by floating-point noise. Switching to the real upwind
-    combination below matches hermes-3's own internal ``bracket(logB,phi)``
-    value to ~1e-4 relative at both a deep-interior and a near-boundary
-    point (residual consistent with ordinary cross-call floating-point
-    noise) -- see PARITY.md's 2026-07-07 entry.
+    ``{DERIV::Upwind, "U1"}``; ``index_derivs.cxx::VDDX_U1``:
+    ``vc>=0 ? vc*(f.c-f.m) : vc*(f.p-f.c)``, a direction-dependent
+    one-sided difference, not ``vc*0.5*(f.p-f.m)``). Using a plain
+    central difference for this combination instead matches hermes-3
+    well in the deep interior (where truncation error is small regardless
+    of scheme) but leaves a systematic, boundary-localized residual on a
+    curved grid (worse near the x-boundaries, where the grid spacing is
+    coarser).
 
     Since ``vx``/``vz`` are both proportional to the same (always-positive)
     ``g_22``, the upwind branch selection depends only on the *sign* of

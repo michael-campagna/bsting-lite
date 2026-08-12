@@ -83,25 +83,23 @@ _SPECIES_KNOWN_KEYS = {
     "recycle_multiplier", "recycle_energy_eV", "anomalous_D", "anomalous_chi", "anomalous_nu",
     "use_finite_difference", "low_n_diffuse_perp", "low_p_diffuse_perp", "density_floor",
     "pressure_floor_relax_rate", "monotonic_thermal_conduction",
-    # task #178 systematic audit (2026-07-28): amjuel_hyd_ionisation.hxx/
-    # amjuel_hyd_recombination.hxx/hydrogen_charge_exchange.hxx rate/
-    # radiation multipliers -- see SpeciesConfig.ionisation_rate_multiplier's
-    # own docstring.
+    # amjuel_hyd_ionisation.hxx/amjuel_hyd_recombination.hxx/hydrogen_
+    # charge_exchange.hxx rate/radiation multipliers -- see
+    # SpeciesConfig.ionisation_rate_multiplier's own docstring.
     "K_iz_multiplier", "R_ex_multiplier", "K_rec_multiplier", "R_rec_multiplier",
     "K_cx_multiplier",
     # neutral_mixed.cxx's own species-level `evolve_momentum=`/`isMMS=`/
-    # `neutral_conduction=`/`neutral_viscosity=`/`neutral_lmax=` keys (task
-    # #151, 2026-07-17) -- see SpeciesConfig.neutral_mixed_*'s own docstring.
+    # `neutral_conduction=`/`neutral_viscosity=`/`neutral_lmax=` keys --
+    # see SpeciesConfig.neutral_mixed_*'s own docstring.
     "evolve_momentum", "isMMS", "neutral_conduction", "neutral_viscosity", "neutral_lmax",
     # Real hermes-3's species-level MMS flag (evolve_density.cxx/evolve_
     # pressure.cxx/evolve_tracedensity.cxx): zeroes those components' own
     # normalized-and-added copy of source= so only Solver::add_mms_sources'
-    # RAW (unnormalized) addition applies -- see the is_species_mms logic
-    # just below, which reproduces that raw-vs-normalized distinction
-    # directly (task #149, 2026-07-16 correction: this is NOT a pure
-    # double-add guard bsting_lite's single-add architecture can ignore, as
-    # first assumed -- the normalization difference itself is physically
-    # significant and was silently producing a ~1e26x-too-small source).
+    # raw (unnormalized) addition applies -- see the is_species_mms logic
+    # below, which reproduces that raw-vs-normalized distinction directly.
+    # Not a pure double-add guard: the normalization difference is
+    # physically significant (dividing an MMS source by Nnorm*Omega_ci
+    # produces a phantom near-zero source).
     "mms",
 }
 # evolve_pressure.py always uses the p_div_v=true discretization (see its
@@ -147,10 +145,9 @@ _SOURCE_NORM = {
     "P": lambda n: QE * n.Nnorm * n.Tnorm * n.Omega_ci,
 }
 _SOURCE_KWARG = {"N": "density_source", "P": "pressure_source"}
-# phi_dissipation defaults true in real hermes-3, but PARITY.md's
-# 2026-07-06 entry confirmed (not assumed) it is a structural no-op on
-# every FCI mesh regardless of value -- unlike the other "known but
-# unused" cases here, this one is safe to treat as known/recognized
+# phi_dissipation defaults true in real hermes-3, but is a structural
+# no-op on every FCI mesh regardless of value -- unlike the other "known
+# but unused" cases here, this one is safe to treat as known/recognized
 # rather than warn about, since there is no value it could take that
 # would change bsting_lite's physics.
 _VORTICITY_KNOWN_KEYS = {"average_atomic_mass", "phi_dissipation", "laplacian_method"}
@@ -168,9 +165,9 @@ _COLLISIONS_IGNORED_KEYS = {
     "ion_ion", "ion_neutral", "neutral_neutral", "ei_multiplier", "frictional_heating",
 }
 # collisions.cxx:47-53 -- global momentum_factor/energy_factor multipliers,
-# genuinely wired (task #178 systematic audit, 2026-07-28) -- see
-# RunConfig.collisions_momentum_factor's own docstring. Unlike the per-pair
-# toggles above, these ARE consumed, not just known-and-ignored.
+# genuinely wired -- see RunConfig.collisions_momentum_factor's own
+# docstring. Unlike the per-pair toggles above, these ARE consumed, not
+# just known-and-ignored.
 _COLLISIONS_KNOWN_KEYS = {"momentum_factor", "energy_factor"}
 # hydrogen_charge_exchange.hxx:131 -- see RunConfig.charge_exchange_
 # no_neutral_cx_mom_gain's own docstring for why this lives in its own
@@ -251,11 +248,10 @@ def _build_bc_pair(
         return None
 
     # BOUT-dev's own generator_context.cxx::Context(BoundaryRegion*, ...)
-    # evaluates the generator's x at the FACE between the near guard cell
+    # evaluates the generator's x at the face between the near guard cell
     # and its adjacent interior cell (0.5*(GlobalX(ix) + GlobalX(ix-1))),
-    # NOT at the guard cell's own x -- confirmed from source after an
-    # initial (wrong) guard-cell-x version produced order~1 instead of
-    # order~2 convergence on a real MMS test (task #151/#152, 2026-07-17).
+    # not at the guard cell's own x -- using the guard-cell x instead
+    # degrades MMS convergence order from ~2 to ~1.
     # y/z are unaffected -- Context only applies this midpoint treatment to
     # y when `bndry->by != 0` (a Y boundary), never true here since these
     # are X boundaries (by=0), so y/z stay at the near guard cell's own row.
@@ -307,10 +303,8 @@ def _build_species_config(
     # from its BOUT.inp section rather than writing `charge = 0.0` -- 0.0
     # is the only sensible/intended value for a neutral, and every ion/
     # electron example in this project's own archive always sets it
-    # explicitly (confirmed by grepping), so defaulting a missing key to
-    # 0.0 here never silently masks a real ion charge (task #151,
-    # 2026-07-17 -- found via `2D-neutral-perpdiffusion-fci`'s `[h]`
-    # section, which has no `charge=` key at all).
+    # explicitly, so defaulting a missing key to 0.0 here never silently
+    # masks a real ion charge.
     kwargs["charge"] = _eval_scalar(section["charge"], resolve) if "charge" in section else 0.0
     kwargs["AA"] = _eval_scalar(section["AA"], resolve)
     # Matches hermes-3's own identifySpeciesType(name) convention
@@ -384,20 +378,17 @@ def _build_species_config(
     # exactly once, in physics/rhs.py::_build_working_species), so mirroring
     # that raw/unnormalized behaviour means: an MMS species' source= must
     # be stored UNNORMALIZED here, not divided by _SOURCE_NORM like a real
-    # physical (gas-puff/heating) source= is. Confirmed empirically (task
-    # #149, 2026-07-16): dividing an MMS source by Nnorm*Omega_ci~1e26
-    # produced a ~1e-31 phantom source, silently breaking the whole
-    # advection/source balance the manufactured solution depends on.
-    # `neutral_mixed.cxx` reads the identical concept from a DIFFERENTLY
-    # NAMED key -- `isMMS`, not `mms` (confirmed from source:
-    # `neutral_mixed.cxx:42`: `isMMS = options["isMMS"].withDefault(false)`,
-    # vs `evolve_density.cxx:67`: `isMMS = options["mms"].withDefault
-    # (false)` -- the same C++ variable name, genuinely different BOUT.inp
-    # key, a real naming inconsistency in hermes-3 itself). Both gate the
-    # identical raw-vs-normalized source= distinction this block implements
-    # (task #151, 2026-07-17 -- found via `2D-neutral-perpdiffusion-fci`'s
-    # `[h] isMMS=true` silently normalizing its manufactured source by
-    # ~1e26x, same bug class as task #149, just a different key name).
+    # physical (gas-puff/heating) source= is -- dividing an MMS source by
+    # Nnorm*Omega_ci~1e26 produces a phantom near-zero source, silently
+    # breaking the whole advection/source balance the manufactured
+    # solution depends on.
+    # `neutral_mixed.cxx` reads the identical concept from a differently
+    # named key -- `isMMS`, not `mms` (`neutral_mixed.cxx:42`: `isMMS =
+    # options["isMMS"].withDefault(false)`, vs `evolve_density.cxx:67`:
+    # `isMMS = options["mms"].withDefault(false)` -- same C++ variable
+    # name, different BOUT.inp key, a real naming inconsistency in
+    # hermes-3 itself). Both gate the identical raw-vs-normalized source=
+    # distinction this block implements.
     is_species_mms = bool(section.get("mms", False)) or bool(section.get("isMMS", False))
     for prefix, bc_field in (("N", "density_bc"), ("NV", "momentum_bc"), ("P", "pressure_bc")):
         field_section = parsed.get(f"{prefix}{name}", {})
@@ -536,9 +527,9 @@ def load_run_config(
         # backends, which have no bsting_lite equivalent (see cli/run.py's
         # UnusedOptionWarning for that whole sub-section) -- this is a
         # separate, bsting_lite-only key naming one of the 5 production
-        # RunConfig.vorticity_laplacian_method choices (task #109) instead,
-        # so any of dense/banded/chebyshev/dense_fixed_krylov/relax is
-        # reachable from a real BOUT.inp file, not just the "dense" default.
+        # RunConfig.vorticity_laplacian_method choices instead, so any of
+        # dense/banded/chebyshev/dense_fixed_krylov/relax is reachable
+        # from a real BOUT.inp file, not just the "dense" default.
         **(
             {"vorticity_laplacian_method": str(vorticity_section["laplacian_method"]).strip()}
             if "laplacian_method" in vorticity_section else {}
@@ -620,12 +611,11 @@ def load_initial_state(
     field's own boundary condition on top of that before the model ever
     sees it (matching ``physics/boundary_x.py``'s own module docstring for
     the *transient* per-``rhs()`` case; this is the *initial* application,
-    at the same point real BOUT++'s ``init()`` does it). Confirmed against
-    two independent real hermes-3 references, not assumed (task #142,
-    2026-07-16): both a mixed dirichlet_o2/neumann case (Helios G1600) and
-    a pure-neumann case (``thermal_conduction_curved``) match hermes-3's
-    own dumped t=0 guard-cell values to machine precision once this
-    correction is applied, and do *not* match without it."""
+    at the same point real BOUT++'s ``init()`` does it). Verified against
+    real hermes-3 references (a mixed dirichlet_o2/neumann case and a
+    pure-neumann case): matches hermes-3's own dumped t=0 guard-cell
+    values to machine precision once this correction is applied, and does
+    not match without it."""
     parsed = load_bout_inp(bout_inp_path)
     x, y, z = build_xyz_arrays(raw_grid)
     mxg = run_config.mxg

@@ -118,32 +118,26 @@ def integrate(
     # float32 precision on a scalar test ODE before wiring in (only 4 extra
     # accepted steps out of 26, from being forced to land exactly on each
     # chunk boundary -- the same thing real BOUT++ does at every nout too).
-    # task #195 follow-up: diffeqsolve is @eqx.filter_jit'd, which -- per its
-    # own docstring -- holds every non-array argument static and only traces
-    # actual JAX/NumPy arrays. t0/t1/dt0 below are plain Python floats (a
-    # fresh `t_target` value every loop iteration), so without wrapping them
-    # in jnp.asarray() every single output forces an entirely new XLA trace
-    # +compile -- the exact same root cause task #181 found and fixed in
-    # integrate/backward_euler.py's own per-output loop (there: a fresh
-    # Python closure with no jit at all; here: real jit whose cache can
-    # never hit because the "static" args differ every call). Each leftover
-    # compiled executable stays resident in GPU memory (XLA doesn't
-    # proactively evict), which is what caused job 2893094's
-    # `helios_orthofix_diffrax_noconduction` run to `RESOURCE_EXHAUSTED:
-    # CUDA_ERROR_OUT_OF_MEMORY` after 93 outputs despite the underlying
-    # physics being perfectly healthy (thermal_conduction=false, no
-    # divergence) -- a slow GPU-memory leak, not a numerical failure.
+    # diffeqsolve is @eqx.filter_jit'd, which -- per its own docstring --
+    # holds every non-array argument static and only traces actual
+    # JAX/NumPy arrays. t0/t1/dt0 below are plain Python floats (a fresh
+    # `t_target` value every loop iteration), so without wrapping them in
+    # jnp.asarray() every single output forces an entirely new XLA trace
+    # +compile, since jit's cache can never hit when the "static" args
+    # differ every call. Each leftover compiled executable stays resident
+    # in GPU memory (XLA doesn't proactively evict), which shows up as a
+    # slow GPU-memory leak on a many-output run, not a numerical failure.
     #
-    # task #213 follow-up: a SEPARATE, still-live memory-retention leak
-    # (not a recompile -- the fix above already ensures the cache hits)
-    # sits right here: `saved_ys.append(y)` below kept every output's
-    # full-domain state array alive in a live Python list for the entire
-    # run, even though `cli/run.py` (this function's only real caller)
-    # never reads the returned `ys`/`ts` -- it already persists every
-    # output incrementally via `on_output` (task #175). `return_trajectory`
-    # (default `True`, matching backward_euler.py's own parameter of the
-    # same name and for the same reason) lets a caller that truly doesn't
-    # need the in-memory trajectory back opt out of retaining it.
+    # A separate, still-live memory-retention leak (not a recompile --
+    # the fix above already ensures the cache hits) sits right here:
+    # `saved_ys.append(y)` below keeps every output's full-domain state
+    # array alive in a live Python list for the entire run, even though
+    # `cli/run.py` (this function's only real caller) never reads the
+    # returned `ys`/`ts` -- it already persists every output
+    # incrementally via `on_output`. `return_trajectory` (default `True`,
+    # matching backward_euler.py's own parameter of the same name and for
+    # the same reason) lets a caller that truly doesn't need the
+    # in-memory trajectory back opt out of retaining it.
     targets = sorted(float(t) for t in targets)
     y = state0
     t_prev = jnp.asarray(t0)

@@ -1,25 +1,18 @@
 """FCI sheath boundary condition, ported from hermes-3's
 sheath_boundary_parallel.cxx. Scope: the default (Ge=0, sin_alpha=1,
 wall_potential=0, floor_potential=true, sheath_extrapolate=true) case
-exercised by hermes-3's own tests/integrated/1D-sheathtest-fci, now
-including BOTH the ``always_zero_current`` case (no vorticity/phi active)
-AND the "phi already set" case (vorticity has solved phi earlier the same
-rhs() call) -- found missing 2026-07-13 (task #128/#129): every prior
-version of this module only implemented the ion side plus the zero-current-
-only electron formulas (``electron_velocity``/``zero_current_phi``, both
-correctly ported but never wired into ``physics/rhs.py``), and the electron
-sheath heat-flux energy_source sink wasn't ported at all. See
-``ion_sum_term``/``electron_sheath_heat_flux`` below and
+exercised by hermes-3's own tests/integrated/1D-sheathtest-fci, covering
+both the ``always_zero_current`` case (no vorticity/phi active) and the
+"phi already set" case (vorticity has solved phi earlier the same rhs()
+call) -- see ``ion_sum_term``/``electron_sheath_heat_flux`` below and
 ``physics/rhs.py::_apply_sheath_boundary``'s own docstring for the full
-phi-consistency branch selection this now implements.
+phi-consistency branch selection this implements.
 
-Real C++ confirmed detail (``sheath_boundary_parallel.cxx:270-272,
-278-280``), traced through carefully since an earlier draft of this
-docstring got it wrong: the "free boundary potential" step
-(``phiGradient = extrapolate_grad_o2(phi); neumann_o1(phi, phiGradient)``,
-using ``neumann_o1``'s actual formula ``ynext_new = ythis + value*(i+1)``)
-runs UNCONDITIONALLY (both the zero-current and "phi already set"
-branches), and reduces to two genuinely different results:
+The "free boundary potential" step (``phiGradient =
+extrapolate_grad_o2(phi); neumann_o1(phi, phiGradient)``, using
+``neumann_o1``'s actual formula ``ynext_new = ythis + value*(i+1)``) runs
+unconditionally (both the zero-current and "phi already set" branches),
+and reduces to two genuinely different results:
 
 - **Zero-current branch**: ``phi``'s own ``setAll`` a few lines earlier
   already pins ythis(phi) AND ynext(phi) to the identical value
@@ -86,20 +79,15 @@ import jax.numpy as jnp
 def limit_free(y_this: jnp.ndarray, y_prev: jnp.ndarray, valid: jnp.ndarray | bool = True) -> jnp.ndarray:
     """Positivity-preserving one-step extrapolation (limitFree, i=0 level).
 
-    ``valid`` (task #179 follow-up, 2026-07-28): real hermes-3's own
-    ``BoundaryRegionParIterBase::limitFree`` (`parallel_boundary_region.hxx`)
-    computes ``fac = valid()>0 ? limitFreeScale(yprev,ythis) : 1`` -- i.e.
-    wherever a point's forward AND backward FCI traces both exit through the
-    OUTER wall at once (``valid()==0``, this project's own ``double_outer =
-    forward.is_boundary_outer & backward.is_boundary_outer`` mask, already
-    derived and validated for phi in task #136), the extrapolation collapses
-    to a plain copy (``fac=1``, no scaling at all) rather than the O2-style
-    scale-continuation below. This port previously always used the scaled
-    form unconditionally here -- found investigating why `evolve_density`'s
-    sheath-boundary override (task #179) made `ddt(Nh+)` WORSE, not better,
-    concentrated entirely at the same double-outer points task #136 already
-    identified for phi/momentum. `valid=True` (the default) preserves every
-    existing caller's behaviour exactly.
+    ``valid``: real hermes-3's own ``BoundaryRegionParIterBase::limitFree``
+    (`parallel_boundary_region.hxx`) computes ``fac = valid()>0 ?
+    limitFreeScale(yprev,ythis) : 1`` -- i.e. wherever a point's forward
+    AND backward FCI traces both exit through the outer wall at once
+    (``valid()==0``, this project's own ``double_outer =
+    forward.is_boundary_outer & backward.is_boundary_outer`` mask), the
+    extrapolation collapses to a plain copy (``fac=1``, no scaling at
+    all) rather than the O2-style scale-continuation below. `valid=True`
+    (the default) preserves every existing caller's behaviour exactly.
     """
     scale = jnp.where(
         y_prev < y_this, 1.0, jnp.where(y_prev < 1e-10, 1.0, y_this / y_prev)
@@ -115,22 +103,17 @@ def interpolate_sheath_o1(y_this: jnp.ndarray, y_next: jnp.ndarray) -> jnp.ndarr
 def extrapolate_sheath_o2(
     y_this: jnp.ndarray, y_prev: jnp.ndarray, valid: jnp.ndarray | bool = True
 ) -> jnp.ndarray:
-    """``valid`` (task #180, scope corrected task #184): same
-    ``double_outer``-class ``valid()==0`` fallback as ``limit_free``/
-    ``extrapolate_grad_o2`` above -- real hermes-3's ``extrapolate_sheath_
-    o2`` returns ``extrapolate_sheath_o1(f) = ythis(f)`` (i.e. just
-    ``y_this``, no extrapolation at all) wherever ``valid()<1``, instead of
-    the O2 ``1.5*ythis-0.5*yprev`` form (``parallel_boundary_region.hxx:
-    85-92``, confirmed from source). This function is also consumed by
-    ``neutral_mixed.py``'s wall boundary; task #180 originally assumed that
-    wall BC applies at every ``is_boundary`` point (inner AND outer) and
-    passed the general ``~(forward.is_boundary & backward.is_boundary)``
-    here accordingly -- **wrong**, found via a ~1e9-scale ``ddt(NVh)``
-    mismatch at the INNER boundary (task #184): real hermes-3's
+    """``valid``: same ``double_outer``-class ``valid()==0`` fallback as
+    ``limit_free``/``extrapolate_grad_o2`` above -- real hermes-3's
+    ``extrapolate_sheath_o2`` returns ``extrapolate_sheath_o1(f) =
+    ythis(f)`` (i.e. just ``y_this``, no extrapolation at all) wherever
+    ``valid()<1``, instead of the O2 ``1.5*ythis-0.5*yprev`` form
+    (``parallel_boundary_region.hxx:85-92``). This function is also
+    consumed by ``neutral_mixed.py``'s wall boundary: real hermes-3's
     ``neutral_mixed.cxx:32`` uses the same ``YBoundary`` class as
     ``sheath_boundary_parallel.cxx``, whose ``inner_x`` option also
     defaults ``false`` and is never set by any real example, so this wall
-    boundary is ALSO outer-only. Every caller here should pass
+    boundary is also outer-only. Every caller here should pass
     ``double_outer`` (``forward.is_boundary_outer & backward.is_boundary_
     outer``), the same mask ``limit_free``/``extrapolate_grad_o2`` use."""
     result = 1.5 * y_this - 0.5 * y_prev
@@ -138,7 +121,7 @@ def extrapolate_sheath_o2(
 
 
 def extrapolate_grad_o2(y_this: jnp.ndarray, y_next: jnp.ndarray, valid: jnp.ndarray | bool = True) -> jnp.ndarray:
-    """``valid`` (task #179 follow-up): same ``double_outer`` fallback as
+    """``valid``: same ``double_outer`` fallback as
     ``limit_free`` above -- real hermes-3's ``extrapolate_grad_o2`` returns
     ``extrapolate_grad_o1(f) = 0`` (no gradient at all) wherever
     ``valid()<1``, instead of the O2 ``ythis-ynext`` form."""
@@ -174,9 +157,9 @@ def ion_bohm_velocity(
     guard (`limit_free(Ti_this, Ti_prev)`) is computed internally rather than
     taken as an argument, since the caller never needs it for anything else.
 
-    ``valid`` (task #179 follow-up): threaded into ``limit_free``'s (Ti's
-    own guard) and ``extrapolate_grad_o2``'s (grad_ne/grad_ni) double-outer
-    O1 fallback -- see those functions' own docstrings.
+    ``valid``: threaded into ``limit_free``'s (Ti's own guard) and
+    ``extrapolate_grad_o2``'s (grad_ne/grad_ni) double-outer O1 fallback
+    -- see those functions' own docstrings.
     """
     Ni_sh = interpolate_sheath_o1(Ni_this, Ni_next)
     Ne_sh = interpolate_sheath_o1(Ne_this, Ne_next)
@@ -222,18 +205,13 @@ def ion_boundary_values(
     ``limitFree`` continuation; velocity gets the actual Bohm-sheath
     condition via ``dirichlet_o2``. Returns ``(Ni_next, Pi_next, Vi_next)``.
 
-    ``valid`` (task #179 follow-up, 2026-07-28): the double-outer
-    (``valid()==0``) O1 fallback mask -- see ``limit_free``'s own docstring.
-    Threaded into every ``limit_free``/``ion_bohm_velocity`` call here.
-    Previously this function always used the O2/scaled forms unconditionally
-    (matching the ALREADY-KNOWN gap real hermes-3's own ``extrapolate_grad_o2``
-    et al. close via ``valid()`` -- task #136 only ever wired this fallback
-    for phi, never for Ni/Vi/Pi here) -- found while investigating why
-    ``evolve_density``'s new sheath-boundary override made ``ddt(Nh+))``
-    WORSE, not better: the error was concentrated entirely at double-outer
-    points, where the (until now) always-O2 ``Vi_next``/``grad_ni``/
-    ``grad_ne`` evaluate to spurious, unphysically large values (~3, vs a
-    natural ~0.01-0.08) that real hermes-3 never actually produces there.
+    ``valid``: the double-outer (``valid()==0``) O1 fallback mask -- see
+    ``limit_free``'s own docstring. Threaded into every
+    ``limit_free``/``ion_bohm_velocity`` call here. Using the O2/scaled
+    forms unconditionally instead (ignoring ``valid()``) produces
+    spurious, unphysically large ``Vi_next``/``grad_ni``/``grad_ne``
+    values at double-outer points that real hermes-3 never produces
+    there.
     """
     Ni_next = limit_free(Ni_this, Ni_prev, valid)
     Pi_next = limit_free(Pi_this, Pi_prev, valid)
@@ -268,25 +246,12 @@ def free_boundary_phisheath(phi_this: jnp.ndarray, phi_next_corrected: jnp.ndarr
     ``length()==0.5`` (single-level FCI, always) -- evaluated AFTER
     ``neumann_o1(phi, phiGradient)`` (see ``free_boundary_phi_guard``) has
     already mutated phi's own guard cell in place. So ``phi_next_corrected``
-    here must be that ALREADY-corrected guard value (this module's
+    here must be that already-corrected guard value (this module's
     ``free_boundary_phi_guard`` output, i.e. ``rhs.py``'s
-    ``phi_up_corrected``/``phi_down_corrected``) -- NOT the raw, pre-
-    correction FCI-interpolated ``yup``/``ydown`` value.
-
-    Root-caused 2026-07-18 (task #135/#136), after the real fix (restricting
-    the correction to ``is_boundary_outer`` points and adding the
-    ``valid()==0`` "double-outer" O1 fallback -- see ``fci/transform.py``'s
-    ``FCIMap.is_boundary_outer`` docstring for the full derivation) had
-    already taken the boundary residual in ddt(NVe) from 0.214 to ~2e-4: this
-    function was previously computing ``extrapolate_sheath_o2`` on the RAW
-    (pre-correction) phi_up/phi_down, both the wrong formula and the wrong
-    input. Fixing it made no further measurable difference to the validated
-    test (electron heat-flux/velocity's contribution to ddt(NVe) is small
-    relative to ``exb_parallel_force``'s), but it's the structurally correct
-    formula per a direct reading of the C++ and is kept for consistency.
-    Earlier dead ends (an "opposite-direction yprev" hypothesis derived from
-    ``BoundaryRegionParIter::{ythis,yprev}``, tested and falsified) are
-    recorded in PARITY.md's sheath_boundary_parallel.cxx entry, not here."""
+    ``phi_up_corrected``/``phi_down_corrected``) -- not the raw,
+    pre-correction FCI-interpolated ``yup``/``ydown`` value; using
+    ``extrapolate_sheath_o2`` on the raw value instead is both the wrong
+    formula and the wrong input."""
     return interpolate_sheath_o1(phi_this, phi_next_corrected)
 
 
@@ -304,31 +269,18 @@ def free_boundary_phi_guard(phi_this: jnp.ndarray, phi_next_fci: jnp.ndarray) ->
 
     This matters because real hermes-3 then writes this corrected phi back
     into ``state["fields"]["phi"]`` (``sheath_boundary_parallel.cxx:
-    341-345``, ``setBoundary(state["fields"]["phi"], phi)``) -- so ANY
-    OTHER component reading ``phi.yup()``/``phi.ydown()`` afterward (real
+    341-345``, ``setBoundary(state["fields"]["phi"], phi)``) -- so any
+    other component reading ``phi.yup()``/``phi.ydown()`` afterward (real
     hermes-3's two-pass ``transform()``-then-``finally()`` scheduling
     guarantees this for ``evolve_momentum.cxx``'s own ExB parallel-force
     term, ``-Z*N*Grad_par(phi)``, computed in ``EvolveMomentum::
     finally()``, which always runs strictly after every component's
-    ``transform()``, including ``sheath_boundary_parallel``'s) sees THIS
+    ``transform()``, including ``sheath_boundary_parallel``'s) sees this
     corrected value, not a raw FCI same-direction interpolation across the
-    invalid (field-line-left-domain) boundary. Found 2026-07-13 (task
-    #135) as the actual root cause of the "phi already set" branch's
-    ~18x/0.8-abs ``ddt(NVe)`` boundary discrepancy: it was never a bug in
-    the electron sheath velocity/phi formulas at all -- ``physics/rhs.py::
-    _apply_exb_drift`` was reading phi's raw, uncorrected FCI same-
-    direction neighbor for its own ``Grad_par(phi)`` term, and (before this
-    fix) ran *before* ``_apply_sheath_boundary`` in ``rhs()``'s call order,
-    so even a correctly-computed correction wouldn't have been visible to
-    it yet -- see ``rhs.py``'s own module docstring for the reordering.
-
-    Investigated 2026-07-18 (task #135/#136): see ``free_boundary_
-    phisheath``'s own docstring -- an "opposite-direction ``yprev``"
-    variant of this formula was derived from a literal reading of real
-    hermes-3's FCI-aware parallel boundary iterator, implemented, and
-    tested end-to-end; it made the boundary discrepancy WORSE (0.570 vs
-    0.214), so this same-direction formula was kept. The residual ~0.214
-    discrepancy remains open -- see PARITY.md."""
+    invalid (field-line-left-domain) boundary. ``physics/rhs.py::
+    _apply_exb_drift`` needs this correction threaded into its own
+    ``Grad_par(phi)`` term, and must run after
+    ``_apply_sheath_boundary`` -- see ``rhs.py``'s own module docstring."""
     return 2.0 * phi_this - phi_next_fci
 
 
@@ -368,26 +320,20 @@ def zero_current_phi(
     `ion_sum` = sum over charged ion species of s_i * Z_i * sin_alpha * C_i
     (``ion_sum_term`` below, summed over species).
 
-    **`ion_sum` floor (bsting_lite-only, not a hermes-3 port -- 2026-07-23,
-    task diffusion-flow-evolveT diagnosis)**: real hermes-3's own
-    ``sheath_boundary_parallel.cxx`` divides by ``ion_sum[i]`` here with no
-    guard at all -- and ``ion_sum`` genuinely IS exactly 0.0 at real grid
-    points (``ion_sum_term``'s own ``s_i = clip(..., 0.0, 1.0)`` legitimately
-    clips to its lower bound whenever the extrapolated ``Ni/Ne`` ratio is
-    <=0, confirmed empirically: an entire boundary x-slice reads
-    ``ion_sum==0.0`` exactly on the real ``diffusion-flow-evolveT`` W7-X-grid
-    example). PVODE/CVODE's finite-difference Jacobian estimate tolerates
-    this (the ``+inf`` this produces is a rare, isolated forward value it
-    doesn't need to differentiate through exactly) -- but bsting_lite's
-    Newton/GMRES implicit solvers need a true autodiff JVP through every
-    state, and ``log(x/0)=+inf`` there poisons the JVP into a NaN that no
-    amount of step-size shrinking can recover from (confirmed: exactly the
-    same failure signature -- "Newton solve failed to recover even after
-    shrinking below dt_min" -- as the earlier ``sound_speed``
-    ``temperature_floor`` fix's ``sqrt(T=0)`` bug, same root cause class,
-    different call site). A tiny floor on ``ion_sum`` keeps the log's
-    argument (and its JVP) finite without changing the physical value
-    anywhere ``ion_sum`` isn't already vanishingly small.
+    `ion_sum` floor (bsting_lite-only, not a hermes-3 port): real
+    hermes-3's own ``sheath_boundary_parallel.cxx`` divides by
+    ``ion_sum[i]`` here with no guard at all, and ``ion_sum`` genuinely
+    can be exactly 0.0 at real grid points (``ion_sum_term``'s own
+    ``s_i = clip(..., 0.0, 1.0)`` legitimately clips to its lower bound
+    whenever the extrapolated ``Ni/Ne`` ratio is <=0). PVODE/CVODE's
+    finite-difference Jacobian estimate tolerates the resulting ``+inf``
+    (a rare, isolated forward value it doesn't need to differentiate
+    through exactly) -- but bsting_lite's Newton/GMRES implicit solvers
+    need a true autodiff JVP through every state, and ``log(x/0)=+inf``
+    there poisons the JVP into a NaN that no amount of step-size
+    shrinking can recover from. A tiny floor on ``ion_sum`` keeps the
+    log's argument (and its JVP) finite without changing the physical
+    value anywhere ``ion_sum`` isn't already vanishingly small.
     """
     ion_sum_safe = jnp.maximum(ion_sum, 1e-10)
     return jnp.where(
@@ -418,12 +364,10 @@ def ion_sum_term(
     ``sheath_boundary_parallel.cxx``'s own dedicated ``ion_sum`` loop
     (~lines 168-217).
 
-    This loop's ``s_i``/``C_i_sq`` are genuinely DIFFERENT formulas from
+    This loop's ``s_i``/``C_i_sq`` are genuinely different formulas from
     the separate ion-boundary-value loop (``ion_boundary_values``/
-    ``ion_bohm_velocity`` below) -- an earlier version of this function
-    wrongly reused ``ion_bohm_velocity``, found 2026-07-13 via a ~1e-4
-    absolute (~8e-5 relative) discrepancy against real hermes-3 on
-    ``ddt(NVe)`` at boundary points (task #129):
+    ``ion_bohm_velocity`` below) -- do not reuse ``ion_bohm_velocity``
+    here:
 
     - ``s_i`` here is ``clip(extrapolate_sheath_o2(Ni/Ne ratio), 0, 1)``
       (C++: ``pnt.extrapolate_sheath_o2([](...){return Ni.ynext(off)[ind]/
@@ -443,7 +387,7 @@ def ion_sum_term(
     see the module docstring's own "Simplification" note; unrelated to
     the ``s_i``/``C_i_sq`` bug fixed here).
 
-    ``valid`` (task #179 follow-up): the double-outer O1 fallback -- see
+    ``valid``: the double-outer O1 fallback -- see
     ``limit_free``'s own docstring. Real hermes-3's own ``s_i`` here is
     ``pnt.extrapolate_sheath_o2(ratio)``, whose own ``valid()<1`` fallback
     is ``extrapolate_sheath_o1(ratio) = ratio_this`` (the raw, unextrapolated

@@ -1,6 +1,6 @@
 """Fixed-fraction impurity radiated power, ported from hermes-3's
 ``fixed_fraction_radiation.hxx`` (and the sibling ``fixed_fraction_ions.hxx``
-for setting the impurity's own density). Per user decision 2026-07-13: this
+for setting the impurity's own density). This
 is the *fixed-fraction* impurity model (impurity density = a constant
 fraction of Ne, no separate transport equation for the impurity, no
 charge-state resolution) -- not the full multi-charge-state ADAS species

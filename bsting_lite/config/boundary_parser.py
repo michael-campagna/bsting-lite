@@ -6,7 +6,7 @@ Scope (confirmed from source + every real FCI/stellarator example's own
 BOUT.inp, matching ``physics/boundary_x.py``'s own already-established
 scope exactly): ``dirichlet``/``dirichlet_o2`` (``BoundaryDirichlet``),
 ``neumann``/``neumann_o2``/``neumann_O2`` (``BoundaryNeumann``), and
-``free_o2`` (``BoundaryFree_O2``, task #151, 2026-07-16). Other BOUT-dev
+``free_o2`` (``BoundaryFree_O2``). Other BOUT-dev
 boundary operators (``robin``, ``constgradient``, ``zerolaplace``,
 ``free_o3``, ...) raise a clear error rather than silently mis-parsing.
 
@@ -16,9 +16,9 @@ supplies the real boundary-row ``(x, y, z)`` grid coordinates (``x_val``/
 ``y_val``/``z_val`` -- ``config/loader.py::_build_bc_pair``'s normal path),
 the expression is evaluated at those genuine coordinates and
 ``XBoundaryCondition.value`` becomes an ``(ny, nz)``-shaped array whenever
-the result is actually non-uniform (task #151/#152, 2026-07-17 -- the real
-``2D-*-anomalous-fci`` MMS tests' ``dirichlet_o2(`Nh+:solution`)``,
-genuinely z-varying); a uniform result still collapses to a plain float, not
+the result is actually non-uniform (the real ``2D-*-anomalous-fci`` MMS
+tests' ``dirichlet_o2(`Nh+:solution`)`` is genuinely z-varying); a
+uniform result still collapses to a plain float, not
 a degenerate constant array, to keep every existing scalar-only caller and
 test unchanged. Without ``x_val`` (legacy/direct-call path, still used by
 tests that don't have a real grid to hand), spatially-varying detection

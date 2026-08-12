@@ -1,4 +1,4 @@
-"""Profiling pass for task #66: where does Chebyshev's time actually go,
+"""Profiling pass: where does Chebyshev's time actually go,
 and is there room left to improve it? Three questions:
 
 1. How much of a Chebyshev solve's wall time is "pure matvec" (the
@@ -6,12 +6,12 @@ and is there room left to improve it? Three questions:
    per-scan-step overhead (elementwise vector arithmetic, scalar-coefficient
    bookkeeping)?
 2. Is float32 numerically viable for this operator at all? (Real risk,
-   not just a speed hope: task #62's own module note found this operator's
-   eigenvalue range is wide enough that even float64's naive recursive
-   Chebyshev form was unstable -- float32 has ~9 fewer decimal digits.)
-3. Does the *eigenvalue-bound setup cost* (one-time, but non-trivial --
-   ~48s on the curved grid per PARITY.md) dominate anything at production
-   scale, or is it genuinely a fire-and-forget one-time cost as assumed?
+   not just a speed hope: this operator's eigenvalue range is wide
+   enough that even float64's naive recursive Chebyshev form was
+   unstable -- float32 has ~9 fewer decimal digits.)
+3. Does the eigenvalue-bound setup cost (one-time, but non-trivial)
+   dominate anything at production scale, or is it genuinely a
+   fire-and-forget one-time cost as assumed?
 """
 
 import dataclasses

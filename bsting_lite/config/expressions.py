@@ -158,9 +158,7 @@ class _Lexer:
                     # expressionparser.cxx:641-654 exactly -- no early
                     # `continue` here): appends the sign/digit that follows
                     # 'e' as part of THIS iteration, not a separate one. A
-                    # `continue` here (this port's original bug, found
-                    # 2026-07-16 via a real MMS BOUT.inp's `2.2847e-5*cos(y)`
-                    # source= expression) skips that append entirely,
+                    # `continue` here instead skips that append entirely,
                     # leaving `num_str` as e.g. "2.2847e" with the sign and
                     # exponent digits silently dropped.
                 elif not self.last_char.isdigit():

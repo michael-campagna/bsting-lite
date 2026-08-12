@@ -41,18 +41,17 @@ consecutive pair of requested save times, not a fixed-size in-loop save
 buffer -- simpler, and `len(saveat)` is always small (`nout`), so the
 per-segment JIT dispatch overhead doesn't matter.
 
-`integrate(..., precondition=True)` (task #187, opt-in, default `False`)
-turns on Jacobi preconditioning of the Newton-GMRES linear solve --
-added after real `thermal_conduction=true` production runs (parallel heat
-conduction, one of the stiffest terms in edge-plasma fluid codes) were
-found to stall for hours on a real GPU without completing a single further
-output, traced to this solve having *no* preconditioning at all (unlike
-real hermes-3's own PETSc SNES `beuler`, which always uses one). See
-`_precondition_residual`'s own docstring for why it's implemented as a
-residual rescaling rather than through `lineax.GMRES`'s own preconditioner
-option (that option exists, but is structurally unreachable through
-`optimistix.Newton`'s public API -- confirmed by reading its source, not
-assumed), and `integrate`'s own docstring for the parameter itself.
+`integrate(..., precondition=True)` (opt-in, default `False`) turns on
+Jacobi preconditioning of the Newton-GMRES linear solve -- added because
+real `thermal_conduction=true` production runs (parallel heat conduction,
+one of the stiffest terms in edge-plasma fluid codes) can stall for hours
+on a real GPU without completing a single further output, traced to this
+solve having no preconditioning at all (unlike real hermes-3's own PETSc
+SNES `beuler`, which always uses one). See `_precondition_residual`'s own
+docstring for why it's implemented as a residual rescaling rather than
+through `lineax.GMRES`'s own preconditioner option (that option exists,
+but is structurally unreachable through `optimistix.Newton`'s public
+API), and `integrate`'s own docstring for the parameter itself.
 """
 
 from __future__ import annotations
@@ -85,10 +84,21 @@ def _residual_inf_norm(y: State) -> jnp.ndarray:
 
 
 def _newton_solver(rtol: float, atol: float, newton_max_steps: int) -> optimistix.Newton:
+    # lineax.GMRES's own `restart` (default 20) sizes its Krylov-basis
+    # workspace independently of `max_steps` -- capping restart to
+    # newton_max_steps ties GMRES's actual workspace to the budget we
+    # already intend, with no functional loss: a restart cycle longer
+    # than the total iteration budget can never complete anyway. Without
+    # this, GMRES silently allocates a full 20-vector basis even when
+    # newton_max_steps is capped much lower, a large fixed memory cost at
+    # production grid sizes that neither newton_max_steps nor max_steps
+    # otherwise controls.
     return optimistix.Newton(
         rtol=rtol,
         atol=atol,
-        linear_solver=lineax.GMRES(rtol=rtol, atol=atol, max_steps=newton_max_steps),
+        linear_solver=lineax.GMRES(
+            rtol=rtol, atol=atol, max_steps=newton_max_steps, restart=newton_max_steps,
+        ),
     )
 
 
@@ -194,12 +204,11 @@ def _precondition_residual(
     everywhere nonzero, ``residual_fn(y) * inv_diag == 0 <=> residual_fn(y)
     == 0`` -- the root is *exactly* unchanged, only the conditioning of the
     linearized system GMRES solves at each Newton iterate changes. This is
-    the mechanism that makes the whole feature safe to add as opt-in
-    (task #187): with ``precondition=False`` (the default), none of this
-    module's new code runs at all, so an already-validated run's `dt`/`y`
-    trajectory is bit-for-bit identical to before this task; with it
-    enabled, the *converged* trajectory should also match (same roots),
-    only step-to-step wall-clock time and GMRES iteration counts change.
+    the mechanism that makes the whole feature safe to add as opt-in:
+    with ``precondition=False`` (the default), none of this module's
+    preconditioning code runs at all; with it enabled, the converged
+    trajectory should also match (same roots), only step-to-step
+    wall-clock time and GMRES iteration counts change.
     """
     def wrapped(y_next: State, args: Any) -> State:
         r = residual_fn(y_next, args)
@@ -284,53 +293,42 @@ def _integrate_segment(
     """Adaptive backward Euler from t0 to t1, as one jax.lax.while_loop.
 
     Wrapped in a module-level jax.jit (rhs and all scalar config marked
-    static) so this compiles ONCE per distinct (rhs, config) pair and the
-    compiled executable is reused across every boundary call in `integrate`'s
-    for-loop below -- previously cond_fn/body_fn were fresh Python closures
-    created on every call with no jax.jit anywhere in this module, so JAX's
-    compilation cache could never hit and every boundary forced a full XLA
-    recompile. Confirmed via a standalone repro with jax_log_compiles: an
-    unwrapped version logged one "Compiling jit(while)" per call (60/60),
-    while a module-level-jax.jit version logged exactly 1 across 60 calls.
-    Each unfreed recompiled executable stays resident in GPU memory (JAX/XLA
-    doesn't proactively evict compiled kernels), which is the leading
-    explanation for the CUDA_ERROR_OUT_OF_MEMORY [executable_name='jit_while']
-    crashes seen after ~46 output boundaries on long-surviving runs.
+    static) so this compiles once per distinct (rhs, config) pair and the
+    compiled executable is reused across every boundary call in
+    `integrate`'s for-loop below. Without this, cond_fn/body_fn would be
+    fresh Python closures created on every call with no jax.jit anywhere
+    in this module, so JAX's compilation cache could never hit and every
+    boundary would force a full XLA recompile -- each unfreed recompiled
+    executable stays resident in GPU memory (JAX/XLA doesn't proactively
+    evict compiled kernels), eventually exhausting it on long-surviving
+    runs.
     """
     root_finder = _newton_solver(rtol, atol, newton_max_steps)
     t1_arr = jnp.asarray(t1)
     dt_max_arr = jnp.asarray(dt_max) if dt_max is not None else jnp.inf
 
-    # Opt-in Jacobi preconditioning (task #187): estimate diag(d f/dy) --
-    # the RHS's own Jacobian diagonal, which is dt-INDEPENDENT -- ONCE per
+    # Opt-in Jacobi preconditioning: estimate diag(d f/dy) -- the RHS's
+    # own Jacobian diagonal, which is dt-independent -- once per
     # _integrate_segment call (at y0), rather than re-estimating
     # diag(d residual/dy) = diag(1 - dt*df/dy) fresh on every accepted-step
-    # attempt inside body_fn. It's combined with each step's *actual*
-    # dt_try via plain elementwise arithmetic inside body_fn below (see
-    # there), not baked into diag_f itself: a single fixed dt for the
-    # *residual's* diagonal was tried and found numerically wrong, since
-    # diag(1 - dt*df/dy) scales linearly with dt, and dt grows by orders
-    # of magnitude within one segment (the whole point of `growth`) -- any
-    # one fixed dt either under- or over-preconditions depending how far
-    # the actual per-step dt has drifted from it (confirmed by two failing
-    # variants of test_precondition_helps_on_an_ill_conditioned_diagonal_
-    # system: dt0 too small gave ~no preconditioning, dt_max/full-span too
-    # large gave massive over-preconditioning that broke convergence
-    # entirely). diag(df/dy) itself has no such dt-dependence, so it's
-    # safe to hold fixed for a whole segment.
+    # attempt inside body_fn. It's combined with each step's actual
+    # dt_try via plain elementwise arithmetic inside body_fn below, not
+    # baked into diag_f itself: a single fixed dt for the residual's
+    # diagonal is numerically wrong, since diag(1 - dt*df/dy) scales
+    # linearly with dt, and dt grows by orders of magnitude within one
+    # segment (the whole point of `growth`) -- any one fixed dt either
+    # under- or over-preconditions depending how far the actual per-step
+    # dt has drifted from it. diag(df/dy) itself has no such
+    # dt-dependence, so it's safe to hold fixed for a whole segment.
     #
     # `precondition_diagonal_fn`, if given (cli/run.py wires in
     # physics.rhs.build_thermal_conduction_diagonal for real runs), is
-    # used INSTEAD of the generic Hutchinson stochastic estimator below.
+    # used instead of the generic Hutchinson stochastic estimator below.
     # This is deliberate, not just an optimization: a 6-probe Hutchinson
     # estimate of diag(df/dy) over a whole-RHS pipeline with O(1e5-1e6)
-    # degrees of freedom is extremely noisy, and was found -- on a real,
-    # spatially-varying (non-uniform) production-like state, as opposed to
-    # the uniform state early local repros happened to use -- to make
-    # Newton/GMRES converge *worse* than no preconditioning at all, not
-    # just fail to help (confirmed via a local CPU repro: an
-    # unpreconditioned segment finished in 77s; the same segment with the
-    # Hutchinson estimator hadn't finished after 15+ minutes). The exact,
+    # degrees of freedom is extremely noisy, and on a real, spatially-
+    # varying production-like state can make Newton/GMRES converge worse
+    # than no preconditioning at all, not just fail to help. The exact,
     # noise-free, physics-informed diagonal from
     # `build_thermal_conduction_diagonal` targets specifically the one
     # term (Spitzer-Harm parallel heat conduction, kappa_par ~ T**2.5)
@@ -356,9 +354,9 @@ def _integrate_segment(
     else:
         diag_f = None
 
-    # Task #200: tridiagonal-along-y preconditioner coefficients, computed
-    # once per segment at y0 for the same reason diag_f is above (dt-
-    # independent; see that comment block). Mutually exclusive with the
+    # Tridiagonal-along-y preconditioner coefficients, computed once per
+    # segment at y0 for the same reason diag_f is above (dt-independent;
+    # see that comment block). Mutually exclusive with the
     # diagonal estimator above -- both target exactly the same leaves
     # (thermal-conducting species' pressure), so composing them makes no
     # sense; precondition_tridiagonal_fn, if given, takes priority.
@@ -403,9 +401,30 @@ def _integrate_segment(
             dt_val, _y_next, _ok, n_shrink, _iters = state
             dt_val = dt_val / shrink
             y_next, ok, iters = newton_at(dt_val)
+            if debug:
+                # Per-attempt (not just per-accepted-step) Newton iteration
+                # count: the aggregate print below only ever reports
+                # `iters_used`, the final (accepted) solve's count, so a
+                # step that failed once at dt_try burning the full
+                # newton_max_steps budget before succeeding on retry looks
+                # identical in that print to a step that succeeded first
+                # try. This is the instrumentation needed to see whether
+                # wall-clock cost is concentrated in disproportionately
+                # expensive failed attempts rather than accepted steps.
+                jax.debug.print(
+                    "  attempt: t={t:.6e} dt={dt:.6e} iters={iters} "
+                    "accepted={ok} (shrink_retry #{n_shrink})",
+                    t=c.t, dt=dt_val, iters=iters, ok=ok, n_shrink=n_shrink + 1,
+                )
             return dt_val, y_next, ok, n_shrink + 1, iters
 
         y_next0, ok0, iters0 = newton_at(dt_try)
+        if debug:
+            jax.debug.print(
+                "  attempt: t={t:.6e} dt={dt:.6e} iters={iters} "
+                "accepted={ok} (initial)",
+                t=c.t, dt=dt_try, iters=iters0, ok=ok0,
+            )
         dt_final, y_next, ok, n_shrink_used, iters_used = jax.lax.while_loop(
             shrink_cond, shrink_body, (dt_try, y_next0, ok0, jnp.asarray(0), iters0)
         )
@@ -413,57 +432,45 @@ def _integrate_segment(
         failed = jnp.logical_not(ok)
         t_next = jnp.where(ok, c.t + dt_final, c.t)
         y_next = jtu.tree_map(lambda a, b: jnp.where(ok, a, b), y_next, c.y)
-        # Task #212 follow-up: taper the growth factor by how hard the just-
-        # accepted Newton solve worked, instead of always growing by the
-        # full fixed `growth` -- found while investigating why Eos (a much
-        # smaller device than Helios, ~6x higher parallel-conduction
-        # stiffness from its shorter field-line connection length even with
-        # T_e=T_i matched, see PARITY.md task #212) sat in a sawtooth right
-        # at its dt stability ceiling: growing blindly by 1.5x every step
-        # means the step *right before* a failure is indistinguishable from
-        # any other, so the controller always overshoots by roughly the
-        # same margin, paying for a full failed Newton solve + shrink-retry
-        # every time it does. `sol.stats["num_steps"]` (how many Newton
-        # iterations the accepted solve actually needed) is a leading
-        # indicator of proximity to that ceiling -- a solve that converged
-        # in a handful of iterations has headroom and should grow at the
+        # Taper the growth factor by how hard the just-accepted Newton
+        # solve worked, instead of always growing by the full fixed
+        # `growth`: growing blindly means the step right before a failure
+        # is indistinguishable from any other, so the controller always
+        # overshoots by roughly the same margin, paying for a full failed
+        # Newton solve + shrink-retry every time it does.
+        # `sol.stats["num_steps"]` (how many Newton iterations the
+        # accepted solve actually needed) is a leading indicator of
+        # proximity to the stiffness ceiling -- a solve that converged in
+        # a handful of iterations has headroom and should grow at the
         # full rate, one that used most of `newton_max_steps` is already
-        # near the edge of the convergence basin and should barely grow at
-        # all. `growth ** (1 - iters/newton_max_steps)` interpolates
-        # smoothly between `growth` (iters=0) and 1.0 (iters=newton_max_steps)
-        # -- cheap (one pow, no extra Newton solves) and a strict no-op
-        # (growth_eff == growth) whenever iters==0, so it can't regress the
-        # already-validated Helios trajectory, which never comes close to
-        # exhausting its Newton budget.
+        # near the edge of the convergence basin and should barely grow
+        # at all. `growth ** (1 - iters/newton_max_steps)` interpolates
+        # smoothly between `growth` (iters=0) and 1.0 (iters=newton_max_
+        # steps) -- cheap (one pow, no extra Newton solves) and a strict
+        # no-op (growth_eff == growth) whenever iters==0.
         growth_eff = growth ** (1.0 - jnp.clip(iters_used, 0, newton_max_steps) / newton_max_steps)
         dt_grown = jnp.minimum(dt_final * growth_eff, dt_max_arr)
 
-        # Task #212 follow-up 2: the taper above only softens growth using
-        # the *accepted* (post-shrink) solve's iteration count, which is
-        # almost always low -- the accepted solve ran at a much smaller
-        # dt than the one that just failed, so it converges easily and
-        # growth_eff comes out close to the unshrunk `growth`. That sends
-        # dt right back up toward the same dt_try that just failed within
-        # a handful of steps, which fails again, shrinks again, and
-        # repeats -- a sawtooth confirmed directly on a real production
-        # trajectory (Eos, t~750-950: total_shrinks climbed ~1 per 4-5
-        # accepted steps, dt capped around 1-2 instead of the ~8-10 a
-        # smoothly-growing segment reaches). Fix: remember the smallest
-        # dt_try that has actually failed Newton convergence (`dt_
-        # ceiling`), and clamp future growth to stay just under it
-        # (`ceiling_safety`) instead of blindly re-attempting the same
-        # already-known-bad value every cycle. The true stiffness ceiling
-        # isn't fixed for a whole trajectory (it visibly rises and falls
-        # as the physics evolves -- e.g. Helios's own validated runs climb
-        # smoothly for long stretches with zero shrinks), so the memory is
-        # deliberately forgotten (reset to "no limit") after
-        # `ceiling_forget_after` consecutive clean (no-shrink) steps,
-        # letting the controller periodically re-test higher values at
-        # the cost of at most one renewed failure per forget window,
-        # rather than paying that cost every single growth cycle. A no-op
-        # whenever no shrink has ever happened (dt_ceiling stays +inf), so
-        # already-validated trajectories that never shrink are bit-for-
-        # bit unaffected.
+        # The taper above only softens growth using the accepted
+        # (post-shrink) solve's iteration count, which is almost always
+        # low -- the accepted solve ran at a much smaller dt than the one
+        # that just failed, so it converges easily and growth_eff comes
+        # out close to the unshrunk `growth`. That sends dt right back up
+        # toward the same dt_try that just failed within a handful of
+        # steps, which fails again, shrinks again, and repeats -- a
+        # sawtooth. Fix: remember the smallest dt_try that has actually
+        # failed Newton convergence (`dt_ceiling`), and clamp future
+        # growth to stay just under it (`ceiling_safety`) instead of
+        # blindly re-attempting the same already-known-bad value every
+        # cycle. The true stiffness ceiling isn't fixed for a whole
+        # trajectory (it visibly rises and falls as the physics evolves),
+        # so the memory is deliberately forgotten (reset to "no limit")
+        # after `ceiling_forget_after` consecutive clean (no-shrink)
+        # steps, letting the controller periodically re-test higher
+        # values at the cost of at most one renewed failure per forget
+        # window, rather than paying that cost every single growth cycle.
+        # A no-op whenever no shrink has ever happened (dt_ceiling stays
+        # +inf).
         if ceiling_memory:
             had_shrink = n_shrink_used > 0
             new_ceiling = jnp.where(had_shrink, jnp.minimum(c.dt_ceiling, dt_try), c.dt_ceiling)
@@ -484,16 +491,11 @@ def _integrate_segment(
             steady = ok & (res < steady_state_atol)
 
         if debug:
-            # Root-cause diagnostics for the original thermal_conduction
-            # stall (task #187): live per-accepted-step-attempt visibility
-            # into t/dt/shrinks, since jax.lax.while_loop gives no
-            # progress at all until the whole segment finishes or fails --
-            # confirmed both the unpreconditioned baseline and the
-            # analytically-preconditioned run stall at the *identical*
-            # point (t=750 on the real Helios production grid), meaning
-            # the stall isn't a GMRES/Newton-conditioning problem at all;
-            # this print is how to see what actually happens there instead
-            # (dt collapsing towards dt_min, shrink count exploding, etc.)
+            # Live per-accepted-step-attempt visibility into t/dt/shrinks,
+            # since jax.lax.while_loop gives no progress at all until the
+            # whole segment finishes or fails -- this print is how to see
+            # what actually happens during a stall (dt collapsing towards
+            # dt_min, shrink count exploding, etc.).
             jax.debug.print(
                 "step attempt: t={t:.6e} dt_try={dt_try:.6e} ok={ok} "
                 "n_shrink_used={n_shrink} dt_final={dt_final:.6e} "
@@ -574,13 +576,13 @@ def integrate(
     BOUT++ does between its own nout outputs -- `on_output` just taps that
     existing loop rather than changing its control flow.
 
-    `precondition` (task #187, default `False`): opt-in Jacobi
-    preconditioning of the Newton-GMRES linear solve, added after real
-    production runs with `thermal_conduction=true` (parallel heat
-    conduction -- one of the stiffest terms in edge-plasma fluid codes,
-    Spitzer-Harm `kappa_par ~ T^2.5`) were found to stall for hours on a
-    real GPU without completing a single further output, traced to this
-    module's Newton-GMRES solve having *no* preconditioning at all (unlike
+    `precondition` (default `False`): opt-in Jacobi preconditioning of
+    the Newton-GMRES linear solve, added because real production runs
+    with `thermal_conduction=true` (parallel heat conduction -- one of
+    the stiffest terms in edge-plasma fluid codes, Spitzer-Harm
+    `kappa_par ~ T^2.5`) can stall for hours on a real GPU without
+    completing a single further output, traced to this module's
+    Newton-GMRES solve having no preconditioning at all (unlike
     real hermes-3's own PETSc SNES `beuler`, which always uses one). See
     `_precondition_residual`'s own docstring for the mechanism (a residual
     rescaling, since `optimistix.Newton` doesn't expose a way to reach
@@ -611,7 +613,7 @@ def integrate(
     conduction_diagonal` for the concrete function cli/run.py wires in
     here for real runs.
 
-    `precondition_tridiagonal_fn` (task #200), if given, takes priority
+    `precondition_tridiagonal_fn`, if given, takes priority
     over both `precondition_diagonal_fn` and the Hutchinson estimator:
     instead of a diagonal (Jacobi) rescaling, it left-preconditions the
     Newton-GMRES solve by solving the linearized parallel-conduction
@@ -627,42 +629,35 @@ def integrate(
     bsting_lite-only mechanism (real hermes-3's analogous InvertParDiv is
     never compiled for FCI/stellarator grids).
 
-    `ceiling_memory` (task #212 follow-up 2, default `True`): once a step's
-    Newton solve fails at some `dt_try` and has to shrink, future growth is
-    clamped to `ceiling_safety * dt_try` instead of being allowed to grow
-    straight back up into the same known-bad value every ~4-5 steps (the
-    sawtooth this project's own Eos production runs showed: total_shrinks
-    climbing ~1 per 4-5 accepted steps, dt capped around 1-2 rather than the
-    ~8-10 a smoothly-growing segment reaches). The memory is forgotten
+    `ceiling_memory` (default `True`): once a step's Newton solve fails
+    at some `dt_try` and has to shrink, future growth is clamped to
+    `ceiling_safety * dt_try` instead of being allowed to grow straight
+    back up into the same known-bad value every few steps (a sawtooth
+    pattern seen on real production runs with a stiffness ceiling). The
+    memory is forgotten
     (reset to "no limit") after `ceiling_forget_after` consecutive clean
     (no-shrink) steps, so a stiffness ceiling that later relaxes doesn't
     stay pessimistically capped forever -- see `_integrate_segment`'s own
     comment block for the full mechanism. Strictly a no-op for any
-    trajectory that never shrinks (Helios's own validated runs), so this
+    trajectory that never shrinks, so this
     can't regress already-validated behavior; only ever reduces wasted
     shrink-retries on trajectories that do shrink repeatedly.
 
-    `return_trajectory` (task #213 follow-up, default `True` to preserve
-    existing behavior): whether to accumulate and return the full per-
-    boundary trajectory (`IntegrateResult.ys`/`.ts`) at all. When `saveat`
-    is given, every accepted boundary's full-domain state was being kept
-    alive via `saved.append(y)` for the *entire* run regardless of whether
-    the caller ever reads `sol.ys` -- a plain live-Python-reference memory
-    retention, not a JIT-recompilation issue (already ruled out; task
-    #181's fix already ensures `_integrate_segment` compiles exactly once).
-    Root-caused via a production 104x90x256 run that died with
-    `RESOURCE_EXHAUSTED: Unable to allocate workspace for geqrf` at
-    *exactly* output 64 on three independent process restarts regardless of
-    the simulated time each restarted from (t=16000/32000/48000) --
-    output-count-proportional, time-independent memory growth is the
-    signature of a retained-reference leak, not a numerical or compile-
-    cache problem. `cli/run.py` never reads `sol.ys`/`sol.ts` (only
-    `sol.stats`, for the final wall-clock/step-count print) since it
-    already persists every output incrementally via `on_output` (task
-    #175's crash-safe writer) -- passing `return_trajectory=False` there
-    is a pure no-op on the written output, only removing the redundant
-    in-memory copy. Callers that DO want the full trajectory back (tests,
-    interactive use) get the exact prior behavior unchanged at the default.
+    `return_trajectory` (default `True` to preserve existing behavior):
+    whether to accumulate and return the full per-boundary trajectory
+    (`IntegrateResult.ys`/`.ts`) at all. When `saveat` is given, every
+    accepted boundary's full-domain state is otherwise kept alive via
+    `saved.append(y)` for the entire run regardless of whether the caller
+    ever reads `sol.ys` -- a plain live-Python-reference memory retention
+    that shows up as output-count-proportional, time-independent memory
+    growth on a long production run. `cli/run.py` never reads
+    `sol.ys`/`sol.ts` (only `sol.stats`, for the final wall-clock/
+    step-count print) since it already persists every output
+    incrementally via `on_output` (the crash-safe writer) -- passing
+    `return_trajectory=False` there is a pure no-op on the written
+    output, only removing the redundant in-memory copy. Callers that do
+    want the full trajectory back (tests, interactive use) get the exact
+    prior behavior unchanged at the default.
     """
     boundaries = sorted(set(saveat)) if saveat is not None else [t1]
     boundaries = [b for b in boundaries if t0 < b <= t1]

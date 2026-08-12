@@ -58,8 +58,8 @@ def test_loaded_initial_state_matches_hermes3_dump_exactly():
     # declared boundary condition (physics/boundary_x.py::apply_x_boundary)
     # to the freshly-evaluated function=, exactly matching what real
     # hermes-3 does at init(), confirmed here (a pure-neumann case) and
-    # separately against a real Helios G1600 run (a mixed dirichlet_o2/
-    # neumann case) to machine precision -- see PARITY.md's task #142 entry.
+    # separately against another real run (a mixed dirichlet_o2/
+    # neumann case) to machine precision.
     for name in ("h+", "e"):
         for field, prefix in (("density", "N"), ("momentum", "NV"), ("pressure", "P")):
             mine = np.asarray(state["species"][name][field])

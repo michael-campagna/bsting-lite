@@ -14,15 +14,15 @@ operator ``anomalous_diffusion_3d`` already uses, but driven by
 ``log(Pnlim)`` (a combined density+temperature-gradient closure: ``V_perp =
 -Dnn*(Grad_perp(Nn)/Nn + Grad_perp(Tn)/Tn) = -Dnn*Grad_perp(log(Pnlim))``)
 rather than raw N/T independently -- a genuinely different closure from
-anomalous_diffusion_3d's, not a simplification of it. When ``True`` (task
-#151, 2026-07-17), every one of the four dagp-based perpendicular terms
-below (density/pressure/conduction/momentum/viscosity) switches uniformly
-to ``operators/perpendicular.py::div_a_grad_perp_curv`` instead -- same
+anomalous_diffusion_3d's, not a simplification of it. When ``True``,
+every one of the four dagp-based perpendicular terms below
+(density/pressure/conduction/momentum/viscosity) switches uniformly to
+``operators/perpendicular.py::div_a_grad_perp_curv`` instead -- same
 operator, same flag semantics as ``anomalous_diffusion_3d.py``'s own
 ``use_finite_difference``.
 
 ``evolve_momentum`` (real default ``True``) and ``isMMS`` (real default
-``False``), also added task #151/#152, 2026-07-17: when ``evolve_momentum=
+``False``): when ``evolve_momentum=
 False``, the parallel-advection-driven parts of ``ddt(N)``/``ddt(P)``
 vanish entirely and ``ddt(NV)=0`` (matching the C++'s own
 ``if (evolve_momentum) {...} else {ddt(Nn)=0.0}`` gate around all three
@@ -41,13 +41,13 @@ yet ported; see ``PARITY.md``'s neutral_mixed row for what this currently
 covers). ``isMMS`` is a no-op whenever ``evolve_momentum=False`` (nothing
 left for it to gate).
 
-``neutral_conduction``/``neutral_viscosity`` (added 2026-07-13, task #122;
-both real-C++-default *off*, opt-in here via the same-named keyword
-arguments): parallel + perpendicular heat conduction/viscosity for the
-neutral fluid, using ``kappa_n = (5/2)*Dnn*Nlim`` and ``eta_n =
-AA*(2/5)*kappa_n`` (the same ``Dnn``/``Nlim`` already computed above for
-the core transport, not a separate coefficient) -- confirmed from
-``neutral_mixed.cxx:357-369,444-461,499-524``. Parallel piece reuses
+``neutral_conduction``/``neutral_viscosity`` (both real-C++-default off,
+opt-in here via the same-named keyword arguments): parallel +
+perpendicular heat conduction/viscosity for the neutral fluid, using
+``kappa_n = (5/2)*Dnn*Nlim`` and ``eta_n = AA*(2/5)*kappa_n`` (the same
+``Dnn``/``Nlim`` already computed above for the core transport, not a
+separate coefficient) -- see ``neutral_mixed.cxx:357-369,444-461,499-524``.
+Parallel piece reuses
 ``operators/finite_volume.py::div_par_k_grad_par_mod`` (the same operator
 ``evolve_pressure.py``'s own already-validated ``thermal_conduction`` and
 ``ion_viscosity.py``/``electron_viscosity.py`` use), combined *naively*
@@ -92,17 +92,14 @@ plain reflecting wall -- structurally much simpler than the ion
 this species' own N/T/P/V, no coupling to other species at all). Traced
 directly from ``parallel_boundary_region.hxx``'s stencil formulas for
 single-step (length()=0.5) slices, the same way ``sheath_boundary_parallel.
-py`` was. **Outer-x only, like ``sheath_boundary_parallel`` (corrected task
-#184, 2026-07-29)**: ``neutral_mixed.cxx:32``'s ``yboundary.init(options)``
-uses the same ``YBoundary`` class (``bout/yboundary_regions.hxx``) as
+py`` was. **Outer-x only, like ``sheath_boundary_parallel``**:
+``neutral_mixed.cxx:32``'s ``yboundary.init(options)`` uses the same
+``YBoundary`` class (``bout/yboundary_regions.hxx``) as
 ``sheath_boundary_parallel.cxx``, whose ``inner_x`` option defaults
 ``false`` and is never set by any real example's species section (``[h]``
-etc.) -- confirmed from source. An earlier version of this port (task #180)
-assumed the wall BC applies at every ``is_boundary`` point, inner and
-outer alike; that was an unverified guess, wrong, and produced a ~1e9-scale
-``ddt(NVh)`` mismatch against real hermes-3 at the INNER boundary (x=2)
-specifically, since real hermes-3 never applies this override there at
-all. Gated on ``is_boundary_outer``/``double_outer`` now, matching
+etc.). The wall BC must be gated on ``is_boundary_outer``/``double_outer``,
+not every ``is_boundary`` point (inner and outer alike) -- applying it at
+the inner boundary too diverges from real hermes-3 there, matching
 ``sheath_boundary_parallel``'s own convention exactly:
 
     N_next = 2*N_this - N_prev          (dirichlet_o2 + extrapolate_sheath_o2)
@@ -136,15 +133,12 @@ def neutral_wall_boundary_values(
     """The guard ("_next") values neutral_mixed.cxx's wall boundary writes
     for N/P/V (and NV, identical formula to V) -- see module docstring.
 
-    ``valid`` (task #180, scope corrected task #184): threaded into
-    ``extrapolate_sheath_o2`` -- see that function's own docstring for the
-    ``valid()==0`` double-boundary fallback this guards against, previously
-    missing here entirely (this was the one caller of ``extrapolate_sheath_
-    o2`` that task #179 didn't touch, since that investigation was scoped
-    to the ion/electron sheath boundary specifically). The caller now
-    passes ``double_outer`` (outer-x only), not the general "any double
-    boundary" mask task #180 originally used -- see the module docstring's
-    task #184 note for why the outer-only restriction applies here too."""
+    ``valid``: threaded into ``extrapolate_sheath_o2`` -- see that
+    function's own docstring for the ``valid()==0`` double-boundary
+    fallback this guards against. The caller must pass ``double_outer``
+    (outer-x only), not a general "any double boundary" mask -- see the
+    module docstring's note on why the outer-only restriction applies
+    here too."""
     N_next = dirichlet_o2(N_this, extrapolate_sheath_o2(N_this, N_prev, valid))
     P_next = P_this
     V_next = dirichlet_o2(V_this, 0.0)
@@ -273,19 +267,15 @@ def neutral_mixed(
             ddt_NV = -momentum_advection - grad_par(P_up, P_down, geometry.dy, geometry.g_22) \
                 + dagp(DnnNVn, logPlim) + momentum_source
         else:
-            # task #184 (correcting task #180's own docstring claim): real
-            # hermes-3's `yboundary` (bout/yboundary_regions.hxx::
-            # YBoundary::init, the SAME class sheath_boundary_parallel.cxx
+            # Real hermes-3's `yboundary` (bout/yboundary_regions.hxx::
+            # YBoundary::init, the same class sheath_boundary_parallel.cxx
             # uses) defaults `inner_x=false`, and `neutral_mixed.cxx:32`'s
             # `yboundary.init(options)` (`options = alloptions[name]`, the
             # species section, e.g. `[h]`) is never overridden by any real
-            # example -- confirmed from source, not assumed. So this wall
-            # boundary only ever applies at OUTER x crossings, exactly like
-            # sheath_boundary_parallel's own `double_outer` convention --
-            # task #180's "applies at every is_boundary point" claim was an
-            # unverified assumption in this module's own docstring, found
-            # wrong while root-causing a ~1e9-scale `ddt(NVh)` mismatch at
-            # the INNER boundary (x=2) against real hermes-3 (task #184).
+            # example. So this wall boundary only ever applies at outer x
+            # crossings, exactly like sheath_boundary_parallel's own
+            # `double_outer` convention -- applying it at the inner
+            # boundary too diverges from real hermes-3 there.
             double_outer = transform.forward.is_boundary_outer & transform.backward.is_boundary_outer
             valid = ~double_outer
             N_next_fwd, P_next_fwd, V_next_fwd = neutral_wall_boundary_values(N, N_down, V, P, valid)
