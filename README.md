@@ -70,8 +70,8 @@ bsting-lite -d <run_directory> nout=5 timestep=0.01
 ### Example
 
 `tests/hermes3_examples/transport-emc3/` is a self-contained
-example (`BOUT.inp` + grid file already included) — a real
-stellarator (W7-X) grid with many physics components enabled.
+example (`BOUT.inp` + grid file already included). It runs bsting-lite on a sample
+W7-X grid with many physics components enabled.
 
 ```bash
 cp -r tests/hermes3_examples/transport-emc3 /tmp/bsting-demo
