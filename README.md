@@ -1,9 +1,7 @@
 # bsting-lite
 
-A JAX port of [hermes-3](https://github.com/boutproject/hermes-3)'s FCI/stellarator
-plasma physics for single-GPU (or CPU) execution. It reads the same `BOUT.inp` +
-grid-file format hermes-3 itself uses and produces the same `BOUT.dmp.0.nc`
-output format, readable with `xhermes`.
+A JAX port of BSTING ([hermes-3](https://github.com/boutproject/hermes-3) fci branch) for single-GPU execution. It reads the same `BOUT.inp` +
+grid-file format as hermes-3, and produces output files in the same format as hermes-3.
 
 ## Install
 
