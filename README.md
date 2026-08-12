@@ -40,22 +40,7 @@ pip install -e ".[dev]"
 pytest tests/unit
 ```
 
-This is the fully self-contained suite — no external data, always green.
-
-```bash
-pytest tests/parity
-```
-
-`tests/parity/` validates ported physics against archived reference output
-from the real, compiled hermes-3 binary. Most of that reference data lives
-under `tests/validation_runs/`, which is not checked into version control
-(large one-off run archives) — without it, most parity tests report
-`skipped` rather than failing outright, though a few will error with a
-`FileNotFoundError` instead of skipping cleanly. `tests/hermes3_examples/`
-(smaller, self-contained reference cases) *is* checked in, so parity tests
-that only depend on it will run and pass without any extra setup.
-
-Both suites run on CPU by default. `jax_enable_x64` is on by default (see
+This test suite is self-contained. It runs on CPU by default. `jax_enable_x64` is on by default (see
 `bsting_lite/__init__.py`); set `BSTING_LITE_X64=0` to disable it if needed.
 
 ## Running bsting-lite
@@ -70,11 +55,11 @@ or, equivalently, via the installed console script:
 bsting-lite -d <run_directory>
 ```
 
-`<run_directory>/BOUT.inp` is the same file you'd hand to hermes-3 itself:
+`<run_directory>/BOUT.inp` is the same file you'd hand to hermes-3:
 `[mesh] file = ...` points at the grid (netCDF), `[hermes] components = ...`
 selects the physics, and `nout`/`timestep` at the top level set the run
 length. Output is written to `<run_directory>/BOUT.dmp.0.nc`, openable with
-`xhermes.open("<run_directory>")`.
+`xhermes.open("<run_directory>")`. See the hermes-3 documentation (add link!) for more information.
 
 Trailing `key=value` arguments override `nout`/`timestep` (and a few other
 settings — see `bsting_lite/cli/run.py`'s `_RECOGNIZED_OVERRIDES`) from the
@@ -84,13 +69,11 @@ command line:
 bsting-lite -d <run_directory> nout=5 timestep=0.01
 ```
 
-### Try it
+### Example
 
-`tests/hermes3_examples/transport-emc3/` is a complete, self-contained
-example (`BOUT.inp` + grid file already included) — a real production-scale
-stellarator (W7-X) grid with a wide physics combo, not a toy problem, so the
-first call includes a real JIT compile and Laplacian solve. Expect this to
-take a few minutes on CPU (much faster on GPU):
+`tests/hermes3_examples/transport-emc3/` is a self-contained
+example (`BOUT.inp` + grid file already included) — a real
+stellarator (W7-X) grid with many physics components enabled.
 
 ```bash
 cp -r tests/hermes3_examples/transport-emc3 /tmp/bsting-demo
@@ -104,5 +87,5 @@ bsting-lite -d <run_directory> nout=5 restart=true
 ```
 
 resumes from that directory's own existing `BOUT.dmp.0.nc` rather than
-re-evaluating `BOUT.inp`'s initial conditions. `nout` on a restart means
-"how many more outputs to write from here."
+re-evaluating `BOUT.inp`'s initial conditions. `nout` on a restart
+is the number of additional outputs.
